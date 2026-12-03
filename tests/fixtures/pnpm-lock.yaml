@@ -1,0 +1,19 @@
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      lodash:
+        specifier: ^4.17.15
+        version: 4.17.15
+
+packages:
+
+  '@types/node@20.1.0':
+    resolution: {integrity: sha512-x}
+
+  lodash@4.17.15:
+    resolution: {integrity: sha512-y}
+
+  react-dom@18.2.0(react@18.2.0):
+    resolution: {integrity: sha512-z}

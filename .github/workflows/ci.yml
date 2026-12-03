@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    name: Testes (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -v
+
+  action:
+    name: Testa a Action (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Projeto vulnerável sem falhar o job
+        id: report
+        uses: ./
+        with:
+          path: examples/demo
+          fail-on: none
+          report-name: vigia-report-${{ matrix.os }}
+
+      - name: Deve ter encontrado vulnerabilidades
+        shell: bash
+        run: |
+          echo "total=${{ steps.report.outputs.vulnerabilities }} críticas=${{ steps.report.outputs.critical }}"
+          test "${{ steps.report.outputs.exit-code }}" = "0"
+          test "${{ steps.report.outputs.vulnerabilities }}" -gt 0
+          test "${{ steps.report.outputs.critical }}" -gt 0
+
+      - name: Projeto vulnerável deve falhar o job
+        id: gate
+        continue-on-error: true
+        uses: ./
+        with:
+          path: examples/demo
+          severity-threshold: critical
+          annotations: "false"
+          job-summary: "false"
+          upload-report: "false"
+
+      - name: Confere que o gate falhou
+        shell: bash
+        run: test "${{ steps.gate.outcome }}" = "failure"

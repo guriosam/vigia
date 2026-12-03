@@ -1,0 +1,3 @@
+-r requirements-base.txt
+Flask[async]==1.0 ; python_version >= "3"
+black>=22

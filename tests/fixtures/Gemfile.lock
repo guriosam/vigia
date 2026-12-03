@@ -1,0 +1,9 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    nokogiri (1.10.0-x86_64-linux)
+      racc (~> 1.4)
+    rack (2.0.0)
+
+PLATFORMS
+  ruby

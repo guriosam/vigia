@@ -1,0 +1,9 @@
+[[package]]
+name = "Django"
+version = "3.2.0"
+category = "main"
+
+[[package]]
+name = "pytest"
+version = "7.0.0"
+category = "dev"

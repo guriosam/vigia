@@ -1,0 +1,157 @@
+name: "vigia — análise de vulnerabilidades em dependências"
+description: "Encontra dependências vulneráveis (npm, Python, Go, Rust, PHP, Ruby, Java, .NET) usando a base OSV.dev."
+author: "guriosam"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  path:
+    description: "Pasta ou arquivo a analisar (relativo à raiz do repositório)."
+    default: "."
+  severity-threshold:
+    description: "Só reporta e falha a partir desta severidade: low, medium, high, critical."
+    default: "low"
+  fail-on:
+    description: "Quando falhar o job: all (qualquer vulnerabilidade), upgradable (só as que têm correção), none (nunca)."
+    default: "all"
+  dev:
+    description: "Inclui dependências de desenvolvimento (true/false)."
+    default: "false"
+  ignore-file:
+    description: "Arquivo de exceções. Padrão: <path>/.vigiaignore"
+    default: ""
+  annotations:
+    description: "Cria anotações no PR/execução para cada pacote vulnerável (true/false)."
+    default: "true"
+  job-summary:
+    description: "Escreve o resumo na página da execução (true/false)."
+    default: "true"
+  upload-sarif:
+    description: >
+      Envia o SARIF para a aba Security > Code scanning (true/false). Exige `permissions: security-events: write`
+      e, em repositório privado, GitHub Advanced Security.
+    default: "false"
+  upload-report:
+    description: "Publica o relatório HTML + JSON como artefato da execução (true/false)."
+    default: "true"
+  report-name:
+    description: "Nome do artefato do relatório (mude se rodar a Action mais de uma vez no mesmo workflow)."
+    default: "vigia-report"
+
+outputs:
+  vulnerabilities:
+    description: "Total de vulnerabilidades encontradas (acima do limiar)."
+    value: ${{ steps.scan.outputs.vulnerabilities }}
+  critical:
+    description: "Quantidade de vulnerabilidades críticas."
+    value: ${{ steps.scan.outputs.critical }}
+  high:
+    description: "Quantidade de vulnerabilidades altas."
+    value: ${{ steps.scan.outputs.high }}
+  exit-code:
+    description: "Código de saída do vigia (0 ok, 1 vulnerável, 2 erro, 3 nada para analisar)."
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: "Caminho do arquivo SARIF gerado."
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Verificar Python
+      id: py
+      shell: bash
+      run: |
+        for bin in python3 python; do
+          if command -v "$bin" >/dev/null && "$bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+            echo "bin=$bin" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+        done
+        echo "bin=" >> "$GITHUB_OUTPUT"
+
+    - name: Instalar Python 3.12 (só se o runner não tiver 3.11+)
+      if: steps.py.outputs.bin == ''
+      id: setup
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+        update-environment: false
+
+    - name: Rodar vigia
+      id: scan
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}
+        PYTHONUTF8: "1"
+        PYTHONIOENCODING: utf-8
+        VIGIA_CACHE: ${{ runner.temp }}/vigia-cache
+        PY: ${{ steps.py.outputs.bin || steps.setup.outputs.python-path }}
+        IN_PATH: ${{ inputs.path }}
+        IN_THRESHOLD: ${{ inputs.severity-threshold }}
+        IN_FAIL_ON: ${{ inputs.fail-on }}
+        IN_DEV: ${{ inputs.dev }}
+        IN_IGNORE: ${{ inputs.ignore-file }}
+        IN_ANNOTATIONS: ${{ inputs.annotations }}
+        IN_SUMMARY: ${{ inputs.job-summary }}
+        OUT_DIR: ${{ runner.temp }}/vigia
+      run: |
+        mkdir -p "$OUT_DIR"
+        args=(test "$IN_PATH" --no-color
+              --severity-threshold "$IN_THRESHOLD" --fail-on "$IN_FAIL_ON"
+              --sarif-file-output "$OUT_DIR/vigia.sarif"
+              --json-file-output "$OUT_DIR/vigia.json"
+              --html-file-output "$OUT_DIR/vigia.html")
+        [ "$IN_DEV" = "true" ] && args+=(--dev)
+        [ -n "$IN_IGNORE" ] && args+=(--ignore-file "$IN_IGNORE")
+        [ "$IN_ANNOTATIONS" = "true" ] && args+=(--github-annotations)
+        [ "$IN_SUMMARY" = "true" ] && args+=(--markdown-file-output "$GITHUB_STEP_SUMMARY")
+
+        set +e
+        "$PY" -m vigia "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "sarif-file=$OUT_DIR/vigia.sarif" >> "$GITHUB_OUTPUT"
+        if [ -f "$OUT_DIR/vigia.json" ]; then
+          "$PY" - "$OUT_DIR/vigia.json" >> "$GITHUB_OUTPUT" <<'EOF'
+        import json, sys
+        d = json.load(open(sys.argv[1]))
+        print(f"vulnerabilities={len(d['vulnerabilities'])}")
+        print(f"critical={d['summary']['critical']}")
+        print(f"high={d['summary']['high']}")
+        EOF
+        else
+          printf 'vulnerabilities=0\ncritical=0\nhigh=0\n' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Enviar SARIF para Code scanning
+      if: always() && inputs.upload-sarif == 'true' && (steps.scan.outputs.exit-code == '0' || steps.scan.outputs.exit-code == '1')
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: vigia
+
+    - name: Publicar relatório
+      if: always() && inputs.upload-report == 'true' && steps.scan.outputs.exit-code != '3'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.report-name }}
+        path: |
+          ${{ runner.temp }}/vigia/vigia.html
+          ${{ runner.temp }}/vigia/vigia.json
+          ${{ runner.temp }}/vigia/vigia.sarif
+        if-no-files-found: ignore
+        overwrite: true
+
+    - name: Resultado
+      shell: bash
+      env:
+        CODE: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        case "$CODE" in
+          0) echo "✓ Nenhuma vulnerabilidade acima do limiar." ;;
+          1) echo "::error::vigia encontrou vulnerabilidades — veja o resumo da execução."; exit 1 ;;
+          3) echo "::warning::vigia não encontrou arquivos de dependências suportados." ;;
+          *) echo "::error::vigia falhou (código $CODE)."; exit "$CODE" ;;
+        esac

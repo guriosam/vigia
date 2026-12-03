@@ -1,0 +1,22 @@
+# Copie para .github/workflows/vigia.yml no seu repositório.
+name: Segurança de dependências
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 9 * * 1"   # toda segunda às 6h (BRT): pega CVEs novas mesmo sem commits
+
+permissions:
+  contents: read
+
+jobs:
+  vigia:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: guriosam/vigia@v1
+        with:
+          severity-threshold: high     # falha o PR só com alta/crítica
+          fail-on: upgradable          # ...e só se já existir versão corrigida

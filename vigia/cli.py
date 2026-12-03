@@ -1,0 +1,92 @@
+"""Interface de linha de comando: `vigia test [caminho]`."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from . import __version__, report
+from .osv import OSVError
+from .scanner import scan
+from .severity import passes
+
+# Códigos de saída no mesmo espírito do `snyk test`
+EXIT_OK, EXIT_VULNS, EXIT_ERROR, EXIT_NO_MANIFEST = 0, 1, 2, 3
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="vigia", description="Analisador de vulnerabilidades em dependências (dados do OSV.dev).")
+    p.add_argument("--version", action="version", version=f"vigia {__version__}")
+    sub = p.add_subparsers(dest="command")
+    t = sub.add_parser("test", help="analisa um projeto (pasta ou lockfile)")
+    t.add_argument("path", nargs="?", default=".", help="pasta do projeto ou arquivo de lock (padrão: .)")
+    t.add_argument("--severity-threshold", choices=["low", "medium", "high", "critical"], default="low",
+                   help="só reporta (e falha) a partir dessa severidade")
+    t.add_argument("--dev", action="store_true", help="inclui dependências de desenvolvimento")
+    t.add_argument("--json", action="store_true", help="imprime o resultado em JSON")
+    t.add_argument("--json-file-output", metavar="ARQ", help="salva o JSON em arquivo")
+    t.add_argument("--sarif-file-output", metavar="ARQ", help="salva SARIF (GitHub Code Scanning)")
+    t.add_argument("--html-file-output", metavar="ARQ", help="salva relatório HTML")
+    t.add_argument("--markdown-file-output", metavar="ARQ", help="salva resumo em Markdown (ex.: $GITHUB_STEP_SUMMARY)")
+    t.add_argument("--github-annotations", action="store_true",
+                   help="emite anotações do GitHub Actions (aparecem no PR)")
+    t.add_argument("--ignore-file", metavar="ARQ", help="arquivo de exceções (padrão: <projeto>/.vigiaignore)")
+    t.add_argument("--no-cache", action="store_true", help="não usa o cache local de vulnerabilidades")
+    t.add_argument("--no-color", action="store_true", help="desativa cores")
+    t.add_argument("--fail-on", choices=["all", "upgradable", "none"], default="all",
+                   help="quando sair com código 1: qualquer vuln, só as corrigíveis, ou nunca")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command != "test":
+        build_parser().print_help()
+        return EXIT_ERROR
+
+    target = Path(args.path)
+    if not target.exists():
+        print(f"Caminho não encontrado: {target}", file=sys.stderr)
+        return EXIT_ERROR
+    color = not args.no_color and sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    quiet = args.json
+    progress = (lambda m: None) if quiet else (lambda m: print(m, file=sys.stderr))
+
+    try:
+        result = scan(target, include_dev=args.dev, use_cache=not args.no_cache,
+                      ignore_file=Path(args.ignore_file) if args.ignore_file else None, progress=progress)
+    except OSVError as e:
+        print(f"Erro: {e}", file=sys.stderr)
+        return EXIT_ERROR
+
+    if not result.manifests:
+        print("Nenhum arquivo de dependências suportado encontrado "
+              "(package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt, poetry.lock, Pipfile.lock, "
+              "uv.lock, go.mod, Cargo.lock, composer.lock, Gemfile.lock, pom.xml, gradle.lockfile, "
+              "packages.lock.json).", file=sys.stderr)
+        for h in result.hints:
+            print(f"Dica: {h}", file=sys.stderr)
+        return EXIT_NO_MANIFEST
+
+    result.findings = [f for f in result.findings if passes(f.severity, args.severity_threshold)]
+
+    if args.json:
+        print(report.to_json(result))
+    else:
+        print(report.text(result, color=color, threshold=args.severity_threshold))
+    if args.github_annotations and (ann := report.to_github_annotations(result, args.severity_threshold)):
+        print(ann)
+    for opt, fn in ((args.json_file_output, report.to_json), (args.sarif_file_output, report.to_sarif),
+                    (args.html_file_output, report.to_html),
+                    (args.markdown_file_output, lambda r: report.to_markdown(r, args.severity_threshold))):
+        if opt:
+            mode = "a" if opt == os.environ.get("GITHUB_STEP_SUMMARY") else "w"
+            with open(opt, mode, encoding="utf-8") as fh:
+                fh.write(fn(result))
+            progress(f"Relatório salvo em {opt}")
+
+    if args.fail_on == "none":
+        return EXIT_OK
+    failing = [f for f in result.findings if args.fail_on == "all" or f.recommended_fix]
+    return EXIT_VULNS if failing else EXIT_OK
