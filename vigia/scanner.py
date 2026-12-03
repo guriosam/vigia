@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import osv
+from . import npm_registry, osv
 from .parsers import Dependency, find_manifests, missing_lockfile_hints, parser_for
 from .severity import RANK, assess
 
@@ -31,6 +31,8 @@ class Remediation:
     dep: Dependency
     upgrade_to: str | None
     fixes: list[Finding]
+    # transitivas do npm: (pacote direto, versão atual, versão que corrige, IDs cobertos, total)
+    parent_upgrade: tuple[str, str, str, tuple[str, ...], int] | None = None
 
 
 @dataclass
@@ -42,6 +44,7 @@ class ScanResult:
     ignored: list[Finding]
     hints: list[str]
     errors: list[str]
+    parent_fixes: dict = field(default_factory=dict)
 
     @property
     def remediations(self) -> list[Remediation]:
@@ -52,7 +55,7 @@ class ScanResult:
         for dep, fs in groups.items():
             fixes = [f.recommended_fix for f in fs if f.recommended_fix]
             target = max(fixes, key=version_key) if fixes else None
-            out.append(Remediation(dep, target, fs))
+            out.append(Remediation(dep, target, fs, self.parent_fixes.get(dep)))
         out.sort(key=lambda r: (-max(RANK[f.severity] for f in r.fixes), -len(r.fixes), r.dep.name))
         return out
 
@@ -151,7 +154,8 @@ def _is_ignored(f: Finding, ignores: dict[str, dt.date | None]) -> bool:
 
 
 def scan(target: Path, include_dev: bool = False, use_cache: bool = True,
-         ignore_file: Path | None = None, progress=lambda msg: None) -> ScanResult:
+         ignore_file: Path | None = None, progress=lambda msg: None,
+         parent_upgrades: bool = True) -> ScanResult:
     target = target.resolve()
     base = target if target.is_dir() else target.parent
     manifests = find_manifests(target)
@@ -216,7 +220,96 @@ def scan(target: Path, include_dev: bool = False, use_cache: bool = True,
             (ignored if _is_ignored(f, ignores) else findings).append(f)
 
     findings.sort(key=lambda f: (-RANK[f.severity], -(f.score or 0), f.dep.name))
+    result = ScanResult(target, manifests, unique, findings, ignored, [], errors)
+
+    if parent_upgrades:
+        # Para cada transitiva do npm, tenta da correção mais alta para a mais baixa: a primeira versão
+        # alvo que algum upgrade do pai alcança é a que cobre mais vulnerabilidades.
+        wanted: dict[Dependency, list[str]] = {}
+        for r in result.remediations:
+            if r.dep.ecosystem == "npm" and r.dep.via:
+                fixes = sorted({f.recommended_fix for f in r.fixes if f.recommended_fix},
+                               key=version_key, reverse=True)
+                if fixes:
+                    wanted[r.dep] = fixes
+        if wanted:
+            progress(f"Procurando versões dos pacotes pai que corrigem {len(wanted)} dependências transitivas…")
+            reqs = list({(d.via, d.name, v) for d, vs in wanted.items() for v in vs})
+            answers = npm_registry.parent_upgrades(reqs)
+            for dep, versions in wanted.items():
+                options = [(v, ans) for v in versions if (ans := answers.get((dep.via, dep.name, v)))]
+                if not options:
+                    continue
+                cur_major = version_key(dep.via[0].rsplit("@", 1)[1])[0]
+                # prefere não trocar a major do pacote direto; se não houver jeito, aceita a troca
+                same = [o for o in options if version_key(o[1][2])[0] == cur_major]
+                fixed_to, (top, cur, parent_v) = (same or options)[0]
+                fs = [f for f in result.findings if f.dep == dep]
+                covered = tuple(f.id for f in fs if f.recommended_fix
+                                and version_key(f.recommended_fix) <= version_key(fixed_to))
+                result.parent_fixes[dep] = (top, cur, parent_v, covered, len(fs))
+
     hints = missing_lockfile_hints(target, manifests)
     if not include_dev and len(all_deps) != len(deps):
         hints.append(f"{len(all_deps) - len(deps)} dependências de desenvolvimento ignoradas (use --dev para incluir).")
-    return ScanResult(target, manifests, unique, findings, ignored, hints, errors)
+    result.hints = hints
+    return result
+
+
+@dataclass
+class PlanItem:
+    """Uma ação no manifesto: atualizar uma dependência direta (ou fixar uma transitiva)."""
+    ecosystem: str
+    source: str
+    package: str
+    current: str
+    target: str | None
+    findings: list[Finding]
+    via_transitive: set[str] = field(default_factory=set)  # transitivas corrigidas junto
+
+    @property
+    def major_bump(self) -> bool:
+        if not self.target:
+            return False
+        cur, tgt = version_key(self.current), version_key(self.target)
+        return bool(cur and tgt) and tgt[0] != cur[0]
+
+
+def upgrade_plan(result: ScanResult) -> tuple[list[PlanItem], list[Remediation]]:
+    """Devolve (ações de upgrade, transitivas que só se resolvem com override/pin)."""
+    items: dict[tuple, PlanItem] = {}
+    leftovers: list[Remediation] = []
+
+    def item(dep_eco, source, name, version) -> PlanItem:
+        key = (dep_eco, source, name, version)
+        if key not in items:
+            items[key] = PlanItem(dep_eco, source, name, version, None, [])
+        return items[key]
+
+    def bump(it: PlanItem, v: str | None) -> None:
+        if v and (it.target is None or version_key(v) > version_key(it.target)):
+            it.target = v
+
+    for r in result.remediations:
+        d = r.dep
+        if not d.via:  # direta (ou sem informação de caminho)
+            it = item(d.ecosystem, d.source, d.name, d.version)
+            bump(it, r.upgrade_to)
+            it.findings += r.fixes
+            continue
+        if r.parent_upgrade:
+            top, cur, v, covered_ids, _ = r.parent_upgrade
+            it = item(d.ecosystem, d.source, top, cur)
+            bump(it, v)
+            covered = [f for f in r.fixes if f.id in covered_ids]
+            it.findings += covered
+            it.via_transitive.add(f"{d.name}@{d.version}")
+            rest = [f for f in r.fixes if f not in covered]
+            if rest:
+                leftovers.append(Remediation(d, r.upgrade_to, rest))
+        else:
+            leftovers.append(r)
+
+    plan = sorted(items.values(), key=lambda i: (-max(RANK[f.severity] for f in i.findings),
+                                                  -len(i.findings), i.package))
+    return plan, leftovers

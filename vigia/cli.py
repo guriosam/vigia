@@ -32,6 +32,8 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--github-annotations", action="store_true",
                    help="emite anotações do GitHub Actions (aparecem no PR)")
     t.add_argument("--ignore-file", metavar="ARQ", help="arquivo de exceções (padrão: <projeto>/.vigiaignore)")
+    t.add_argument("--no-parent-upgrades", action="store_true",
+                   help="não consulta o registro do npm para sugerir upgrade do pacote pai")
     t.add_argument("--no-cache", action="store_true", help="não usa o cache local de vulnerabilidades")
     t.add_argument("--no-color", action="store_true", help="desativa cores")
     t.add_argument("--fail-on", choices=["all", "upgradable", "none"], default="all",
@@ -55,7 +57,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         result = scan(target, include_dev=args.dev, use_cache=not args.no_cache,
-                      ignore_file=Path(args.ignore_file) if args.ignore_file else None, progress=progress)
+                      ignore_file=Path(args.ignore_file) if args.ignore_file else None, progress=progress,
+                      parent_upgrades=not args.no_parent_upgrades)
     except OSVError as e:
         print(f"Erro: {e}", file=sys.stderr)
         return EXIT_ERROR

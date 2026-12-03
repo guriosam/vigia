@@ -50,6 +50,26 @@ vigia test --fail-on upgradable              # só falha se houver correção di
 | Java | `pom.xml` (com `${propriedades}`), `gradle.lockfile` |
 | .NET | `packages.lock.json` |
 
+## Plano de correção e dependências transitivas
+
+O vigia monta o grafo de dependências a partir do lockfile (npm, poetry, uv, Cargo, composer) e, para cada
+pacote vulnerável, mostra **quem o introduziu** (`express@4.17.1 › qs@6.7.0`). No npm ele também consulta o
+registro para achar a **menor versão do pacote direto que já traz a correção** — preferindo não mudar a major —
+e consolida tudo num plano, como o Snyk:
+
+```
+Plano de correção
+  1. Atualize express 4.17.1 → 4.22.3 — corrige 12, pior: alta (inclui body-parser@1.19.0, qs@6.7.0, …)
+  2. Atualize lodash 4.17.15 → 4.18.0 — corrige 5, pior: alta
+  Transitivas que nenhum upgrade direto resolve:
+    • qs@6.7.0 (via express@4.17.1) — precisa de 6.16.1, 1 vuln.
+    npm: force com "overrides" no package.json:
+      "overrides": { "qs": "^6.16.1" }
+```
+
+O critério é conservador: uma versão do pai só "corrige" se a *menor* versão que o intervalo dela aceita para
+a dependência já estiver corrigida. Use `--no-parent-upgrades` para não consultar o registro do npm.
+
 ## Ignorando vulnerabilidades (`.vigiaignore`)
 
 Na raiz do projeto, um ID (ou alias, como CVE) por linha, com validade opcional:
@@ -133,8 +153,9 @@ Este repositório é privado. Para outros repositórios seus usarem a Action, el
 ## Limitações (comparado ao Snyk)
 
 - Só dependências com versão resolvida: `package.json`/`requirements.txt` sem lockfile ou sem `==` são ignorados.
-- Não monta a árvore de dependências: a recomendação é atualizar o pacote vulnerável em si (no Snyk, às vezes
-  é o pacote pai). Para transitivas, use `overrides` (npm) / `resolutions` (yarn) ou atualize o pai.
+- Sugestão de upgrade do pacote pai só no npm (até 3 níveis). Nos outros ecossistemas o caminho "introduzido por"
+  aparece, mas a recomendação é fixar a transitiva.
+- `requirements.txt`, `Pipfile.lock`, `go.mod`, `Gemfile.lock` e `pom.xml` não trazem o grafo, então não há caminho.
 - Sem análise de código-fonte (SAST), de containers, de IaC nem monitoramento contínuo.
 - Registros do Go Vulndb sem GHSA equivalente aparecem como `SEM NOTA` (a base oficial do Go não atribui severidade).
 
