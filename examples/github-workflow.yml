@@ -15,7 +15,7 @@ jobs:
   vigia:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: guriosam/vigia@v1
         with:
           severity-threshold: high     # falha o PR só com alta/crítica

@@ -73,7 +73,7 @@ runs:
     - name: Instalar Python 3.12 (só se o runner não tiver 3.11+)
       if: steps.py.outputs.bin == ''
       id: setup
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: "3.12"
         update-environment: false
@@ -127,14 +127,14 @@ runs:
 
     - name: Enviar SARIF para Code scanning
       if: always() && inputs.upload-sarif == 'true' && (steps.scan.outputs.exit-code == '0' || steps.scan.outputs.exit-code == '1')
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ steps.scan.outputs.sarif-file }}
         category: vigia
 
     - name: Publicar relatório
       if: always() && inputs.upload-report == 'true' && steps.scan.outputs.exit-code != '3'
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.report-name }}
         path: |
