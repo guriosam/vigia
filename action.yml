@@ -1,5 +1,5 @@
-name: "vigia — análise de vulnerabilidades em dependências"
-description: "Encontra dependências vulneráveis (npm, Python, Go, Rust, PHP, Ruby, Java, .NET) usando a base OSV.dev."
+name: "vigia — vulnerabilidades em dependências e no código"
+description: "Dependências vulneráveis (OSV.dev) e análise de código (Semgrep), com severidade no padrão do Snyk."
 author: "guriosam"
 branding:
   icon: "shield"
@@ -13,7 +13,7 @@ inputs:
     description: "Só reporta e falha a partir desta severidade: low, medium, high, critical."
     default: "low"
   fail-on:
-    description: "Quando falhar o job: all (qualquer vulnerabilidade), upgradable (só as que têm correção), none (nunca)."
+    description: "Quando falhar o job: all, upgradable (dependências: só as que têm correção), none."
     default: "all"
   dev:
     description: "Inclui dependências de desenvolvimento (true/false)."
@@ -21,19 +21,28 @@ inputs:
   ignore-file:
     description: "Arquivo de exceções. Padrão: <path>/.vigiaignore"
     default: ""
+  code:
+    description: "Roda também a análise de código com Semgrep (true/false). Ignorado em runners Windows."
+    default: "true"
+  code-config:
+    description: "Regras do Semgrep, separadas por espaço (ex.: 'p/default p/secrets')."
+    default: "p/default"
+  semgrep-version:
+    description: "Versão do Semgrep (vazio = mais recente)."
+    default: ""
   annotations:
-    description: "Cria anotações no PR/execução para cada pacote vulnerável (true/false)."
+    description: "Cria anotações no PR/execução (true/false)."
     default: "true"
   job-summary:
     description: "Escreve o resumo na página da execução (true/false)."
     default: "true"
   upload-sarif:
     description: >
-      Envia o SARIF para a aba Security > Code scanning (true/false). Exige `permissions: security-events: write`
+      Envia os SARIF para a aba Security > Code scanning (true/false). Exige `permissions: security-events: write`
       e, em repositório privado, GitHub Advanced Security.
     default: "false"
   upload-report:
-    description: "Publica o relatório HTML + JSON como artefato da execução (true/false)."
+    description: "Publica os relatórios (HTML, JSON, SARIF) como artefato da execução (true/false)."
     default: "true"
   report-name:
     description: "Nome do artefato do relatório (mude se rodar a Action mais de uma vez no mesmo workflow)."
@@ -41,19 +50,25 @@ inputs:
 
 outputs:
   vulnerabilities:
-    description: "Total de vulnerabilidades encontradas (acima do limiar)."
+    description: "Vulnerabilidades em dependências (acima do limiar)."
     value: ${{ steps.scan.outputs.vulnerabilities }}
   critical:
-    description: "Quantidade de vulnerabilidades críticas."
+    description: "Vulnerabilidades críticas em dependências."
     value: ${{ steps.scan.outputs.critical }}
   high:
-    description: "Quantidade de vulnerabilidades altas."
+    description: "Vulnerabilidades altas em dependências."
     value: ${{ steps.scan.outputs.high }}
   exit-code:
-    description: "Código de saída do vigia (0 ok, 1 vulnerável, 2 erro, 3 nada para analisar)."
+    description: "Código de saída da análise de dependências (0 ok, 1 vulnerável, 2 erro, 3 nada para analisar)."
     value: ${{ steps.scan.outputs.exit-code }}
+  code-issues:
+    description: "Problemas encontrados no código (acima do limiar). Vazio se a análise de código não rodou."
+    value: ${{ steps.code.outputs.issues }}
+  code-exit-code:
+    description: "Código de saída da análise de código (0 ok, 1 problemas, 2 erro). Vazio se não rodou."
+    value: ${{ steps.code.outputs.exit-code }}
   sarif-file:
-    description: "Caminho do arquivo SARIF gerado."
+    description: "Caminho do SARIF das dependências."
     value: ${{ steps.scan.outputs.sarif-file }}
 
 runs:
@@ -78,7 +93,7 @@ runs:
         python-version: "3.12"
         update-environment: false
 
-    - name: Rodar vigia
+    - name: Analisar dependências
       id: scan
       shell: bash
       env:
@@ -97,6 +112,7 @@ runs:
         OUT_DIR: ${{ runner.temp }}/vigia
       run: |
         mkdir -p "$OUT_DIR"
+        echo "py=$PY" >> "$GITHUB_OUTPUT"
         args=(test "$IN_PATH" --no-color
               --severity-threshold "$IN_THRESHOLD" --fail-on "$IN_FAIL_ON"
               --sarif-file-output "$OUT_DIR/vigia.sarif"
@@ -116,7 +132,7 @@ runs:
         if [ -f "$OUT_DIR/vigia.json" ]; then
           "$PY" - "$OUT_DIR/vigia.json" >> "$GITHUB_OUTPUT" <<'EOF'
         import json, sys
-        d = json.load(open(sys.argv[1]))
+        d = json.load(open(sys.argv[1], encoding="utf-8"))
         print(f"vulnerabilities={len(d['vulnerabilities'])}")
         print(f"critical={d['summary']['critical']}")
         print(f"high={d['summary']['high']}")
@@ -125,33 +141,97 @@ runs:
           printf 'vulnerabilities=0\ncritical=0\nhigh=0\n' >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Avisar que a análise de código não roda no Windows
+      if: inputs.code == 'true' && runner.os == 'Windows'
+      shell: bash
+      run: echo "::notice::vigia - a análise de código (Semgrep) não roda em runners Windows; use ubuntu ou macos."
+
+    - name: Instalar Semgrep
+      if: inputs.code == 'true' && runner.os != 'Windows'
+      shell: bash
+      env:
+        PY: ${{ steps.scan.outputs.py }}
+        VENV: ${{ runner.temp }}/vigia-semgrep
+        VER: ${{ inputs.semgrep-version }}
+      run: |
+        "$PY" -m venv "$VENV"
+        "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check "semgrep${VER:+==$VER}"
+        "$VENV/bin/semgrep" --version
+
+    - name: Analisar código
+      id: code
+      if: inputs.code == 'true' && runner.os != 'Windows'
+      shell: bash
+      env:
+        PYTHONPATH: ${{ github.action_path }}
+        PYTHONUTF8: "1"
+        PYTHONIOENCODING: utf-8
+        VIGIA_SEMGREP: ${{ runner.temp }}/vigia-semgrep/bin/semgrep
+        SEMGREP_SEND_METRICS: "off"
+        PY: ${{ steps.scan.outputs.py }}
+        IN_PATH: ${{ inputs.path }}
+        IN_THRESHOLD: ${{ inputs.severity-threshold }}
+        IN_FAIL_ON: ${{ inputs.fail-on }}
+        IN_IGNORE: ${{ inputs.ignore-file }}
+        IN_CONFIG: ${{ inputs.code-config }}
+        IN_ANNOTATIONS: ${{ inputs.annotations }}
+        IN_SUMMARY: ${{ inputs.job-summary }}
+        OUT_DIR: ${{ runner.temp }}/vigia
+      run: |
+        fail_on=all; [ "$IN_FAIL_ON" = "none" ] && fail_on=none
+        args=(code "$IN_PATH" --no-color --severity-threshold "$IN_THRESHOLD" --fail-on "$fail_on"
+              --sarif-file-output "$OUT_DIR/vigia-code.sarif"
+              --json-file-output "$OUT_DIR/vigia-code.json")
+        for c in $IN_CONFIG; do args+=(--config "$c"); done
+        [ -n "$IN_IGNORE" ] && args+=(--ignore-file "$IN_IGNORE")
+        [ "$IN_ANNOTATIONS" = "true" ] && args+=(--github-annotations)
+        [ "$IN_SUMMARY" = "true" ] && args+=(--markdown-file-output "$GITHUB_STEP_SUMMARY")
+
+        set +e
+        "$PY" -m vigia "${args[@]}"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ -f "$OUT_DIR/vigia-code.json" ]; then
+          "$PY" -c 'import json,sys; print("issues=%d" % len(json.load(open(sys.argv[1], encoding="utf-8"))["issues"]))' \
+            "$OUT_DIR/vigia-code.json" >> "$GITHUB_OUTPUT"
+        else
+          echo "issues=0" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Enviar SARIF para Code scanning
       if: always() && inputs.upload-sarif == 'true' && (steps.scan.outputs.exit-code == '0' || steps.scan.outputs.exit-code == '1')
       uses: github/codeql-action/upload-sarif@v4
       with:
-        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        sarif_file: ${{ runner.temp }}/vigia
         category: vigia
 
     - name: Publicar relatório
-      if: always() && inputs.upload-report == 'true' && steps.scan.outputs.exit-code != '3'
+      if: always() && inputs.upload-report == 'true' && steps.scan.outputs.exit-code != ''
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.report-name }}
-        path: |
-          ${{ runner.temp }}/vigia/vigia.html
-          ${{ runner.temp }}/vigia/vigia.json
-          ${{ runner.temp }}/vigia/vigia.sarif
+        path: ${{ runner.temp }}/vigia/
         if-no-files-found: ignore
         overwrite: true
 
     - name: Resultado
       shell: bash
       env:
-        CODE: ${{ steps.scan.outputs.exit-code }}
+        DEPS: ${{ steps.scan.outputs.exit-code }}
+        CODE: ${{ steps.code.outputs.exit-code }}
       run: |
-        case "$CODE" in
-          0) echo "✓ Nenhuma vulnerabilidade acima do limiar." ;;
-          1) echo "::error::vigia encontrou vulnerabilidades — veja o resumo da execução."; exit 1 ;;
+        status=0
+        case "$DEPS" in
+          0) echo "✓ Dependências: nenhuma vulnerabilidade acima do limiar." ;;
+          1) echo "::error::vigia encontrou dependências vulneráveis — veja o resumo da execução."; status=1 ;;
           3) echo "::warning::vigia não encontrou arquivos de dependências suportados." ;;
-          *) echo "::error::vigia falhou (código $CODE)."; exit "$CODE" ;;
+          *) echo "::error::vigia falhou na análise de dependências (código $DEPS)."; status=2 ;;
         esac
+        case "$CODE" in
+          "") ;;
+          0) echo "✓ Código: nenhum problema acima do limiar." ;;
+          1) echo "::error::vigia encontrou problemas de segurança no código — veja o resumo da execução."; [ $status -eq 0 ] && status=1 ;;
+          *) echo "::error::vigia falhou na análise de código (código $CODE)."; status=2 ;;
+        esac
+        exit $status

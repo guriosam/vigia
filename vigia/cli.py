@@ -38,11 +38,63 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--no-color", action="store_true", help="desativa cores")
     t.add_argument("--fail-on", choices=["all", "upgradable", "none"], default="all",
                    help="quando sair com código 1: qualquer vuln, só as corrigíveis, ou nunca")
+    k = sub.add_parser("code", help="analisa o código-fonte (SAST) com o Semgrep")
+    k.add_argument("path", nargs="?", default=".", help="pasta ou arquivo (padrão: .)")
+    k.add_argument("--config", action="append", metavar="REGRAS",
+                   help="regras do Semgrep (padrão: p/default). Pode repetir: --config p/python --config p/secrets")
+    k.add_argument("--severity-threshold", choices=["low", "medium", "high", "critical"], default="low",
+                   help="como no Snyk Code, não existe crítica: 'critical' não reporta nada")
+    k.add_argument("--json", action="store_true")
+    k.add_argument("--json-file-output", metavar="ARQ")
+    k.add_argument("--sarif-file-output", metavar="ARQ")
+    k.add_argument("--markdown-file-output", metavar="ARQ")
+    k.add_argument("--github-annotations", action="store_true")
+    k.add_argument("--ignore-file", metavar="ARQ")
+    k.add_argument("--no-color", action="store_true")
+    k.add_argument("--fail-on", choices=["all", "none"], default="all")
     return p
+
+
+def _write(path: str, content: str) -> None:
+    mode = "a" if path == os.environ.get("GITHUB_STEP_SUMMARY") else "w"
+    with open(path, mode, encoding="utf-8") as fh:
+        fh.write(content)
+
+
+def main_code(args) -> int:
+    from . import code_report
+    from .code import SemgrepError, scan_code
+    from .severity import passes
+
+    target = Path(args.path)
+    if not target.exists():
+        print(f"Caminho não encontrado: {target}", file=sys.stderr)
+        return EXIT_ERROR
+    color = not args.no_color and sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    progress = (lambda m: None) if args.json else (lambda m: print(m, file=sys.stderr))
+    try:
+        result = scan_code(target, args.config, Path(args.ignore_file) if args.ignore_file else None, progress)
+    except SemgrepError as e:
+        print(f"Erro: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    result.findings = [f for f in result.findings if passes(f.severity, args.severity_threshold)]
+    print(code_report.to_json(result) if args.json else code_report.text(result, color, args.severity_threshold))
+    if args.github_annotations and (ann := code_report.to_github_annotations(result, args.severity_threshold)):
+        print(ann)
+    for opt, fn in ((args.json_file_output, code_report.to_json), (args.sarif_file_output, code_report.to_sarif),
+                    (args.markdown_file_output, lambda r: code_report.to_markdown(r, args.severity_threshold))):
+        if opt:
+            _write(opt, fn(result))
+            progress(f"Relatório salvo em {opt}")
+    if args.fail_on == "none":
+        return EXIT_OK
+    return EXIT_VULNS if result.findings else EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "code":
+        return main_code(args)
     if args.command != "test":
         build_parser().print_help()
         return EXIT_ERROR
@@ -84,9 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                     (args.html_file_output, report.to_html),
                     (args.markdown_file_output, lambda r: report.to_markdown(r, args.severity_threshold))):
         if opt:
-            mode = "a" if opt == os.environ.get("GITHUB_STEP_SUMMARY") else "w"
-            with open(opt, mode, encoding="utf-8") as fh:
-                fh.write(fn(result))
+            _write(opt, fn(result))
             progress(f"Relatório salvo em {opt}")
 
     if args.fail_on == "none":

@@ -44,15 +44,14 @@ def cvss3_score(vector: str) -> float | None:
 
 
 def level_from_score(score: float) -> str:
+    """Faixas do Snyk (iguais às da CVSS): 9.0–10 crítica, 7.0–8.9 alta, 4.0–6.9 média, 0.0–3.9 baixa."""
     if score >= 9.0:
         return "critical"
     if score >= 7.0:
         return "high"
     if score >= 4.0:
         return "medium"
-    if score > 0:
-        return "low"
-    return "unknown"
+    return "low"
 
 
 def normalize_label(label: str | None) -> str | None:
@@ -62,23 +61,39 @@ def normalize_label(label: str | None) -> str | None:
     return {"moderate": "medium", "important": "high"}.get(label, label if label in RANK else None)
 
 
-def assess(vuln: dict) -> tuple[str, float | None]:
-    """Devolve (nível, score CVSS) de um registro OSV."""
-    score = None
-    for sev in vuln.get("severity", []):
-        if sev.get("type", "").startswith("CVSS_V3") and (s := cvss3_score(sev.get("score", ""))) is not None:
-            score = s
-            break
+def _label_of(vuln: dict) -> str | None:
     label = normalize_label((vuln.get("database_specific") or {}).get("severity"))
-    if not label:
-        for aff in vuln.get("affected", []):
-            for key in ("ecosystem_specific", "database_specific"):
-                if label := normalize_label((aff.get(key) or {}).get("severity")):
-                    break
-            if label:
-                break
     if label:
-        return label, score
-    if score is not None:
-        return level_from_score(score), score
-    return "unknown", None
+        return label
+    for aff in vuln.get("affected", []):
+        for key in ("ecosystem_specific", "database_specific"):
+            if label := normalize_label((aff.get(key) or {}).get("severity")):
+                return label
+    return None
+
+
+def assess(vuln: dict) -> tuple[str, float | None, str]:
+    """Devolve (nível, nota CVSS v3, fonte) de um registro OSV, seguindo a regra do Snyk.
+
+    O Snyk usa a nota base CVSS v4.0 quando existe vetor v4 e a v3.1 nos demais casos, e converte a nota
+    em nível pelas faixas fixas acima. Aqui:
+      1. vetor CVSS v4 presente  -> nível do advisory (o GitHub deriva o rótulo da nota v4);
+      2. vetor CVSS v3.x         -> nota calculada aqui e convertida pelas faixas do Snyk;
+      3. só rótulo do advisory   -> o rótulo (GHSA: LOW/MODERATE/HIGH/CRITICAL);
+      4. nada                    -> "unknown" (aparece como "sem nota").
+    """
+    sev = vuln.get("severity", [])
+    v3 = None
+    for item in sev:
+        if item.get("type", "").startswith("CVSS_V3") and (s3 := cvss3_score(item.get("score", ""))) is not None:
+            v3 = s3
+            break
+    has_v4 = any(item.get("type") == "CVSS_V4" for item in sev)
+    label = _label_of(vuln)
+    if has_v4 and label:
+        return label, v3, "CVSS 4.0"
+    if v3 is not None:
+        return level_from_score(v3), v3, "CVSS 3.x"
+    if label:
+        return label, None, "advisory"
+    return "unknown", None, "—"

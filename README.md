@@ -1,10 +1,15 @@
 # vigia
 
-Analisador de vulnerabilidades em dependências (SCA), no estilo do `snyk test`.
+Analisador de vulnerabilidades no estilo do Snyk: dependências (`vigia test`, como o `snyk test`) e
+código-fonte (`vigia code`, como o `snyk code test`, usando o Semgrep).
+A severidade segue as mesmas regras do Snyk — veja o [de-para de severidade](docs/severidade.md).
+
+## Dependências
+
 Lê os lockfiles do projeto, consulta a base pública **[OSV.dev](https://osv.dev)** (que agrega GitHub Advisories,
 PyPA, RustSec, Go Vulndb, RubySec etc.) e mostra o que está vulnerável, a severidade (CVSS) e para qual versão atualizar.
 
-Sem dependências externas — só Python 3.11+.
+Sem dependências externas — só Python 3.11+ (a análise de código usa o Semgrep).
 
 ## Instalação
 
@@ -49,6 +54,23 @@ vigia test --fail-on upgradable              # só falha se houver correção di
 | Ruby | `Gemfile.lock` |
 | Java | `pom.xml` (com `${propriedades}`), `gradle.lockfile` |
 | .NET | `packages.lock.json` |
+
+## Análise de código (SAST)
+
+```bash
+pipx install semgrep                         # uma vez
+vigia code                                   # analisa a pasta atual
+vigia code src --config p/python --config p/secrets
+vigia code --severity-threshold high --sarif-file-output vigia-code.sarif
+```
+
+Usa as regras públicas do Semgrep (padrão `p/default`, que cobre Python, JS/TS, Java, Go, Ruby, PHP, C#…) e
+traduz para a escala do Snyk Code: **alta / média / baixa** (não existe crítica para código) e tudo em arquivo
+ou pasta com `test` no caminho vira **baixa**. Achados repetidos da mesma linha (várias regras para o mesmo
+problema) são agrupados.
+
+Para ignorar, use comentários `# nosemgrep` no código ou linhas `code:<regra>` / `code:<regra>:<arquivo>` no
+`.vigiaignore`.
 
 ## Plano de correção e dependências transitivas
 
@@ -102,7 +124,7 @@ jobs:
 
 O que aparece no GitHub:
 - **Resumo da execução** com a tabela de severidades e as correções recomendadas;
-- **Anotações** em cada arquivo de dependências afetado (visíveis no PR);
+- **Anotações** em cada arquivo de dependências afetado e **na linha exata** de cada problema de código (visíveis no PR);
 - **Artefato `vigia-report`** com o relatório HTML, JSON e SARIF;
 - o job **falha** quando há vulnerabilidade acima do limiar (bloqueia o merge se o check for obrigatório).
 
@@ -119,13 +141,16 @@ O que aparece no GitHub:
 | `job-summary` | `true` | resumo em Markdown na execução |
 | `upload-report` | `true` | publica HTML/JSON/SARIF como artefato |
 | `report-name` | `vigia-report` | nome do artefato (mude se usar a Action 2× no mesmo workflow) |
+| `code` | `true` | roda também a análise de código (Semgrep; não roda em runners Windows) |
+| `code-config` | `p/default` | regras do Semgrep, separadas por espaço |
+| `semgrep-version` | mais recente | fixa a versão do Semgrep |
 | `upload-sarif` | `false` | envia para Security › Code scanning* |
 
 \* Code scanning exige `permissions: { security-events: write }` no job e, em repositório privado, GitHub Advanced Security.
 
 ### Saídas
 
-`vulnerabilities`, `critical`, `high`, `exit-code`, `sarif-file` — por exemplo, para só avisar sem bloquear:
+`vulnerabilities`, `critical`, `high`, `exit-code`, `code-issues`, `code-exit-code`, `sarif-file` — por exemplo, para só avisar sem bloquear:
 
 ```yaml
       - id: vigia
@@ -156,7 +181,8 @@ Este repositório é privado. Para outros repositórios seus usarem a Action, el
 - Sugestão de upgrade do pacote pai só no npm (até 3 níveis). Nos outros ecossistemas o caminho "introduzido por"
   aparece, mas a recomendação é fixar a transitiva.
 - `requirements.txt`, `Pipfile.lock`, `go.mod`, `Gemfile.lock` e `pom.xml` não trazem o grafo, então não há caminho.
-- Sem análise de código-fonte (SAST), de containers, de IaC nem monitoramento contínuo.
+- A análise de código depende das regras públicas do Semgrep (CE): não tem a análise entre arquivos nem a
+  noção de "fonte direta" do Snyk Code. Sem análise de containers, IaC nem monitoramento contínuo.
 - Registros do Go Vulndb sem GHSA equivalente aparecem como `SEM NOTA` (a base oficial do Go não atribui severidade).
 
 ## Testes

@@ -30,33 +30,64 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Projeto vulnerável sem falhar o job
+      - name: Exemplos vulneráveis sem falhar o job
         id: report
         uses: ./
         with:
-          path: examples/demo
+          path: examples
           fail-on: none
           report-name: vigia-report-${{ matrix.os }}
 
-      - name: Deve ter encontrado vulnerabilidades
+      - name: Deve ter encontrado vulnerabilidades (e problemas no código, fora do Windows)
         shell: bash
+        env:
+          OS: ${{ runner.os }}
+          EXIT: ${{ steps.report.outputs.exit-code }}
+          VULNS: ${{ steps.report.outputs.vulnerabilities }}
+          CRIT: ${{ steps.report.outputs.critical }}
+          CODE_EXIT: ${{ steps.report.outputs.code-exit-code }}
+          CODE_ISSUES: ${{ steps.report.outputs.code-issues }}
         run: |
-          echo "total=${{ steps.report.outputs.vulnerabilities }} críticas=${{ steps.report.outputs.critical }}"
-          test "${{ steps.report.outputs.exit-code }}" = "0"
-          test "${{ steps.report.outputs.vulnerabilities }}" -gt 0
-          test "${{ steps.report.outputs.critical }}" -gt 0
+          echo "deps: exit=$EXIT total=$VULNS críticas=$CRIT | código: exit=$CODE_EXIT problemas=$CODE_ISSUES"
+          test "$EXIT" = "0" && test "$VULNS" -gt 0 && test "$CRIT" -gt 0
+          if [ "$OS" = "Windows" ]; then
+            test -z "$CODE_EXIT"
+          else
+            test "$CODE_EXIT" = "0" && test "$CODE_ISSUES" -gt 0
+          fi
 
-      - name: Projeto vulnerável deve falhar o job
+      - name: Dependências vulneráveis devem falhar o job
         id: gate
         continue-on-error: true
         uses: ./
         with:
           path: examples/demo
+          code: "false"
           severity-threshold: critical
           annotations: "false"
           job-summary: "false"
           upload-report: "false"
 
-      - name: Confere que o gate falhou
+      - name: Confere que o gate de dependências falhou
         shell: bash
         run: test "${{ steps.gate.outcome }}" = "failure"
+
+      - name: Código vulnerável deve falhar o job
+        id: codegate
+        if: runner.os != 'Windows'
+        continue-on-error: true
+        uses: ./
+        with:
+          path: examples/demo-code
+          severity-threshold: high
+          annotations: "false"
+          job-summary: "false"
+          upload-report: "false"
+
+      - name: Confere que o gate de código falhou só por causa do código
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          test "${{ steps.codegate.outcome }}" = "failure"
+          test "${{ steps.codegate.outputs.exit-code }}" = "3"
+          test "${{ steps.codegate.outputs.code-exit-code }}" = "1"

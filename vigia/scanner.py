@@ -24,6 +24,7 @@ class Finding:
     recommended_fix: str | None
     url: str
     cwes: list[str] = field(default_factory=list)
+    severity_source: str = "—"
 
 
 @dataclass
@@ -201,14 +202,15 @@ def scan(target: Path, include_dev: bool = False, use_cache: bool = True,
         records = [vulns[i] for i in ids_by_key.get((dep.name, dep.version, dep.ecosystem), []) if i in vulns]
         for group in _dedupe(records):
             primary = _pick_primary(group)
-            sev, score = assess(primary)
+            sev, score, src = assess(primary)
             equivalents = group + [alias_records[a] for v in group for a in v.get("aliases", [])
                                    if a in alias_records]
             for other in equivalents:  # completa severidade com registros equivalentes
                 if sev != "unknown" and score is not None:
                     break
-                s2, sc2 = assess(other)
-                sev = s2 if sev == "unknown" else sev
+                s2, sc2, src2 = assess(other)
+                if sev == "unknown" and s2 != "unknown":
+                    sev, src = s2, src2
                 score = sc2 if score is None else score
             aliases = sorted({a for v in group for a in (v["id"], *v.get("aliases", []))} - {primary["id"]})
             fixed = sorted({f for v in group for f in _fixed_versions(dep, v)}, key=version_key)
@@ -216,7 +218,7 @@ def scan(target: Path, include_dev: bool = False, use_cache: bool = True,
             summary = primary.get("summary") or next((v.get("summary") for v in group if v.get("summary")), "") \
                 or (primary.get("details") or "").strip().split("\n")[0][:160]
             f = Finding(dep, primary["id"], aliases, summary, sev, score, fixed,
-                        _recommend(dep.version, fixed), _url(primary["id"], aliases), cwes)
+                        _recommend(dep.version, fixed), _url(primary["id"], aliases), cwes, src)
             (ignored if _is_ignored(f, ignores) else findings).append(f)
 
     findings.sort(key=lambda f: (-RANK[f.severity], -(f.score or 0), f.dep.name))

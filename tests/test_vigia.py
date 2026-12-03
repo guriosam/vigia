@@ -63,10 +63,25 @@ class SeverityTests(unittest.TestCase):
         self.assertEqual(cvss3_score("CVSS:3.0/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"), 5.9)
         self.assertIsNone(cvss3_score("lixo"))
 
-    def test_label_wins_over_score(self):
-        v = {"database_specific": {"severity": "MODERATE"},
-             "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}
-        self.assertEqual(assess(v), ("medium", 9.8))
+    V3_CRIT = {"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}
+
+    def test_snyk_rule_score_band_wins_over_label(self):
+        v = {"database_specific": {"severity": "MODERATE"}, "severity": [self.V3_CRIT]}
+        self.assertEqual(assess(v), ("critical", 9.8, "CVSS 3.x"))
+
+    def test_v4_uses_advisory_label(self):
+        v = {"database_specific": {"severity": "HIGH"},
+             "severity": [self.V3_CRIT, {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]}
+        self.assertEqual(assess(v), ("high", 9.8, "CVSS 4.0"))
+
+    def test_label_only_and_nothing(self):
+        self.assertEqual(assess({"database_specific": {"severity": "LOW"}}), ("low", None, "advisory"))
+        self.assertEqual(assess({}), ("unknown", None, "—"))
+
+    def test_snyk_bands(self):
+        from vigia.severity import level_from_score
+        self.assertEqual([level_from_score(x) for x in (0.0, 3.9, 4.0, 6.9, 7.0, 8.9, 9.0, 10.0)],
+                         ["low", "low", "medium", "medium", "high", "high", "critical", "critical"])
 
     def test_threshold(self):
         self.assertTrue(passes("unknown", "low"))

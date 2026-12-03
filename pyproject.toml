@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vigia"
-version = "1.1.0"
+version = "1.2.0"
 description = "Analisador de vulnerabilidades em dependências (SCA) usando a base OSV.dev"
 readme = "README.md"
 requires-python = ">=3.11"

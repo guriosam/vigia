@@ -15,6 +15,15 @@ _LABEL = {"critical": "CRÍTICA", "high": "ALTA", "medium": "MÉDIA", "low": "BA
 BOLD, DIM, GREEN, RESET = "\033[1m", "\033[2m", "\033[32m", "\033[0m"
 
 
+def _score_txt(f: Finding) -> str:
+    """Nota exibida ao lado do nível: só quando foi ela que definiu o nível (regra do Snyk)."""
+    if f.severity_source == "CVSS 3.x" and f.score is not None:
+        return f" {f.score:.1f}"
+    if f.severity_source == "CVSS 4.0":
+        return " · CVSS 4"
+    return ""
+
+
 def _counts(findings: list[Finding]) -> Counter:
     return Counter(f.severity for f in findings)
 
@@ -49,7 +58,7 @@ def text(result: ScanResult, color: bool = True, threshold: str = "low") -> str:
             top, cur, pv, covered, total = rem.parent_upgrade
             lines.append(c(DIM, f"  ↳ atualizar {top} {cur} → {pv} corrige {len(covered)} de {total}"))
         for f in fs:
-            score = f" {f.score:.1f}" if f.score is not None else ""
+            score = _score_txt(f)
             sev = c(_COLORS[f.severity], f"✗ [{_LABEL[f.severity]}{score}]")
             lines.append(f"  {sev} {f.summary or f.id}")
             extra = f"{f.id}" + (f" ({', '.join(a for a in f.aliases if a.startswith('CVE-'))})"
@@ -129,7 +138,7 @@ def _pin_hints(leftovers: list[Remediation]) -> list[str]:
 
 def _finding_dict(f: Finding) -> dict:
     return {
-        "id": f.id, "aliases": f.aliases, "title": f.summary, "severity": f.severity, "cvssScore": f.score,
+        "id": f.id, "aliases": f.aliases, "title": f.summary, "severity": f.severity, "cvssScore": f.score, "severitySource": f.severity_source,
         "package": f.dep.name, "version": f.dep.version, "ecosystem": f.dep.ecosystem,
         "from": f.dep.source, "direct": f.dep.direct, "via": list(f.dep.via), "fixedIn": f.fixed_in,
         "recommendedFix": f.recommended_fix, "cwe": f.cwes, "url": f.url,
@@ -211,7 +220,7 @@ def to_html(result: ScanResult) -> str:
         action = (f"Atualize para <code>{e(r.upgrade_to)}</code>" if r.upgrade_to else "Sem correção disponível")
         rows = "".join(
             f'<tr><td><span class="sev" style="background:{_HTML_COLORS[f.severity]}">{_LABEL[f.severity]}'
-            f'{f" {f.score:.1f}" if f.score is not None else ""}</span></td>'
+            f'{_score_txt(f)}</span></td>'
             f'<td><a href="{e(f.url)}">{e(f.id)}</a><br><small>{e(", ".join(a for a in f.aliases if a.startswith("CVE-")))}</small></td>'
             f'<td>{e(f.summary)}</td><td>{e(", ".join(f.fixed_in[-3:]) or "—")}</td></tr>' for f in r.fixes)
         via = (f'<p><small>introduzido por {e(" › ".join(r.dep.via))}'
@@ -292,7 +301,7 @@ def to_markdown(result: ScanResult, threshold: str = "low") -> str:
         out += ["", "<details><summary>Todas as vulnerabilidades</summary>", "",
                 "| Severidade | ID | Pacote | Introduzido por | Descrição | Corrigido em |", "|---|---|---|---|---|---|"]
         for f in shown[:500]:
-            score = f" {f.score:.1f}" if f.score is not None else ""
+            score = _score_txt(f)
             summary = (f.summary or "").replace("|", "\\|")
             out.append(f"| {icon[f.severity]} {_LABEL[f.severity].title()}{score} | [{f.id}]({f.url}) "
                        f"| `{f.dep.name}@{f.dep.version}` | {' › '.join(f.dep.via) or 'direta'} | {summary} | {', '.join(f.fixed_in[-3:]) or '—'} |")
