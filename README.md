@@ -47,13 +47,44 @@ vigia test --fail-on upgradable              # só falha se houver correção di
 | Ecossistema | Arquivos |
 |---|---|
 | npm | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock` (v1 e berry), `pnpm-lock.yaml` |
-| Python | `requirements*.txt` (só versões fixadas com `==`), `poetry.lock`, `Pipfile.lock`, `uv.lock` |
+| Python | `poetry.lock`, `Pipfile.lock`, `uv.lock`; `requirements*.txt` e `pyproject.toml` (PEP 621) sem lockfile são resolvidos com o pip; ambientes instalados com `--python-env` |
 | Go | `go.mod` |
 | Rust | `Cargo.lock` |
 | PHP | `composer.lock` |
 | Ruby | `Gemfile.lock` |
 | Java | `pom.xml` (com `${propriedades}`), `gradle.lockfile` |
 | .NET | `packages.lock.json` |
+
+## Python sem lockfile
+
+Um `requirements.txt` com `requests>=2.33` não diz qual `requests` (nem qual `urllib3`, que vem com ele) será
+instalado. O vigia tem duas formas de descobrir:
+
+**1. Resolução pelo pip (padrão).** Para cada `requirements*.txt` (e `pyproject.toml` PEP 621 sem lockfile), roda
+`pip install --dry-run --ignore-installed --report`: calcula a árvore completa que uma instalação limpa teria
+hoje, **com as transitivas e o caminho "introduzido por"**, sem instalar nada. Usa o pip do Python em
+`$VIGIA_PYTHON` (ou `--resolver-python`, ou o que roda o vigia; precisa de pip 22.2+) e respeita a configuração
+do pip (`PIP_INDEX_URL`, `pip.conf`), então índices privados funcionam.
+
+- Pacote que o pip não encontra (índice privado indisponível, nome errado): fica de fora e o resto é resolvido, com aviso.
+- Conflito de versões, falha de build ou pip indisponível: o arquivo cai para as versões fixadas com `==`, com
+  aviso listando o que ficou sem análise. No CI os avisos viram anotações.
+- Resultado em cache por 24h (chave: conteúdo dos arquivos, incluindo os `-r`, versão do Python e configuração do índice).
+- A resolução depende da versão do Python: use a mesma do projeto (`--resolver-python python3.12`, ou a entrada
+  `python-version` da Action).
+- Para pacotes publicados só como código-fonte (sdist), o pip executa o build deles para ler os metadados,
+  como faria numa instalação. `--no-resolve` desliga a resolução.
+
+**2. Ambiente instalado (`--python-env`).** Lê os pacotes de fato instalados num venv, num `site-packages` ou num
+executável `python`. É o que o Snyk analisa com `requirements.txt`, e o único jeito de ver uma versão antiga que
+ficou presa num ambiente já existente (ex.: `urllib3 1.26.20` mantido pelo pip porque satisfaz `requests`):
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+vigia test --python-env .venv
+```
+
+Para pastas, o vigia lê os metadados direto do `site-packages` (não executa nada do ambiente).
 
 ## Análise de código (SAST)
 
@@ -143,6 +174,9 @@ O que aparece no GitHub:
 | `severity-threshold` | `low` | `low`, `medium`, `high` ou `critical` |
 | `fail-on` | `all` | `all`, `upgradable` (só se houver correção) ou `none` |
 | `dev` | `false` | inclui dependências de desenvolvimento |
+| `resolve-python` | `true` | resolve `requirements*.txt`/`pyproject.toml` sem lockfile com o pip (transitivas incluídas) |
+| `python-version` | Python do runner | versão do Python usada na resolução (ex.: `3.12`, a das imagens do projeto) |
+| `python-env` | — | ambientes Python instalados a analisar (venv, site-packages ou python), separados por espaço |
 | `ignore-file` | `<path>/.vigiaignore` | arquivo de exceções |
 | `annotations` | `true` | anotações por pacote vulnerável |
 | `job-summary` | `true` | resumo em Markdown na execução |
@@ -176,7 +210,8 @@ Em runners self-hosted, o runner precisa de Python 3.11+ (ou acesso para o `setu
 
 ## Como funciona
 
-1. `parsers.py` encontra os manifestos (pulando `node_modules`, `.venv`, `vendor`…) e extrai `nome@versão`.
+1. `parsers.py` encontra os manifestos (pulando `node_modules`, `.venv`, `vendor`…) e extrai `nome@versão`;
+   `pyresolve.py` resolve os Python sem lockfile com o pip e lê ambientes instalados.
 2. `osv.py` manda tudo em lote para `POST /v1/querybatch` e baixa os detalhes de cada ID em paralelo
    (cache de 24h em `~/.cache/vigia`, ou em `$VIGIA_CACHE`).
 3. `scanner.py` junta registros duplicados (ex.: `PYSEC-…` e `GHSA-…` da mesma CVE), completa a severidade
@@ -186,10 +221,11 @@ Em runners self-hosted, o runner precisa de Python 3.11+ (ou acesso para o `setu
 
 ## Limitações (comparado ao Snyk)
 
-- Só dependências com versão resolvida: `package.json`/`requirements.txt` sem lockfile ou sem `==` são ignorados.
+- `package.json` sem lockfile é ignorado (com aviso). Python sem lockfile é resolvido pelo pip para uma instalação
+  limpa de hoje; versões presas num ambiente existente só aparecem com `--python-env`.
 - Sugestão de upgrade do pacote pai só no npm (até 3 níveis). Nos outros ecossistemas o caminho "introduzido por"
   aparece, mas a recomendação é fixar a transitiva.
-- `requirements.txt`, `Pipfile.lock`, `go.mod`, `Gemfile.lock` e `pom.xml` não trazem o grafo, então não há caminho.
+- `Pipfile.lock`, `go.mod`, `Gemfile.lock` e `pom.xml` não trazem o grafo, então não há caminho.
 - A análise de código depende das regras públicas do Semgrep (CE): não tem a análise entre arquivos nem a
   noção de "fonte direta" do Snyk Code. Sem análise de containers, IaC nem monitoramento contínuo.
 - Registros do Go Vulndb sem GHSA equivalente aparecem como `SEM NOTA` (a base oficial do Go não atribui severidade).

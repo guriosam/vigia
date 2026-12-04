@@ -56,6 +56,46 @@ jobs:
             test "$CODE_EXIT" = "0" && test "$CODE_ISSUES" -gt 0
           fi
 
+      - name: requirements.txt resolvido pelo pip traz as transitivas (urllib3 via requests)
+        shell: bash
+        run: |
+          py=python3; python3 -c 1 2>/dev/null || py=python
+          "$py" - "$RUNNER_TEMP/vigia/vigia.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1], encoding="utf-8"))
+          hits = [v for v in d["vulnerabilities"] if v["package"] == "urllib3" and v.get("via")]
+          print(len(hits), "vulnerabilidades em urllib3 transitivo;", hits[0]["via"] if hits else "")
+          sys.exit(0 if hits else 1)
+          EOF
+
+      - name: Ambiente instalado com urllib3 antigo (como o job de SCA da Dell)
+        shell: bash
+        run: |
+          py=python3; python3 -c 1 2>/dev/null || py=python
+          "$py" -m venv "$RUNNER_TEMP/envtest"
+          vpy="$RUNNER_TEMP/envtest/bin/python"; [ "$RUNNER_OS" = "Windows" ] && vpy="$RUNNER_TEMP/envtest/Scripts/python.exe"
+          "$vpy" -m pip install --quiet --disable-pip-version-check "urllib3==1.26.20" "requests==2.32.3"
+
+      - name: python-env deve achar as falhas altas do urllib3
+        id: envscan
+        continue-on-error: true
+        uses: ./
+        with:
+          path: examples/demo-code
+          code: "false"
+          python-env: ${{ runner.temp }}/envtest
+          severity-threshold: high
+          annotations: "false"
+          job-summary: "false"
+          upload-report: "false"
+
+      - name: Confere o python-env
+        shell: bash
+        run: |
+          test "${{ steps.envscan.outcome }}" = "failure"
+          test "${{ steps.envscan.outputs.exit-code }}" = "1"
+          test "${{ steps.envscan.outputs.high }}" -gt 0
+
       - name: Dependências vulneráveis devem falhar o job
         id: gate
         continue-on-error: true

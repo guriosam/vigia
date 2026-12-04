@@ -21,6 +21,22 @@ inputs:
   ignore-file:
     description: "Arquivo de exceções. Padrão: <path>/.vigiaignore"
     default: ""
+  resolve-python:
+    description: >
+      Resolve requirements*.txt e pyproject.toml sem lockfile com o pip (pip install --dry-run), para analisar as
+      versões que uma instalação limpa teria, com as dependências transitivas (true/false).
+    default: "true"
+  python-version:
+    description: >
+      Versão do Python usada para resolver as dependências (ex.: "3.12", a mesma das imagens do projeto).
+      Vazio = o Python 3.11+ do runner.
+    default: ""
+  python-env:
+    description: >
+      Ambientes Python já instalados a analisar, separados por espaço: pasta do venv, site-packages ou executável
+      python. Mostra as versões de fato instaladas (é o que o Snyk analisa com requirements.txt). Instale as
+      dependências num passo anterior.
+    default: ""
   code:
     description: "Roda também a análise de código com Semgrep (true/false). Ignorado em runners Windows."
     default: "true"
@@ -92,20 +108,21 @@ runs:
         done
         echo "bin=" >> "$GITHUB_OUTPUT"
 
-    - name: Instalar Python 3.12 (só se o runner não tiver 3.11+)
-      if: steps.py.outputs.bin == ''
+    - name: Instalar Python (se o runner não tiver 3.11+ com venv, ou se python-version foi pedido)
+      if: steps.py.outputs.bin == '' || inputs.python-version != ''
       id: setup
       uses: actions/setup-python@v7
       with:
-        python-version: "3.12"
+        python-version: ${{ inputs.python-version || '3.12' }}
         update-environment: false
 
     - name: Preparar Python
       id: pyenv
       shell: bash
       env:
-        PY: ${{ steps.py.outputs.bin || steps.setup.outputs.python-path }}
-        FROM_SETUP: ${{ steps.py.outputs.bin == '' }}
+        PY: ${{ steps.setup.outputs.python-path || steps.py.outputs.bin }}
+        FROM_SETUP: ${{ steps.setup.outputs.python-path != '' }}
+        VENV: ${{ runner.temp }}/vigia-venv
       run: |
         echo "py=$PY" >> "$GITHUB_OUTPUT"
         # Com update-environment: false o setup-python não exporta LD_LIBRARY_PATH, e o Python dele (compilado com
@@ -115,6 +132,17 @@ runs:
           ld="$(dirname "$(dirname "$PY")")/lib${ld:+:$ld}"
         fi
         echo "ld=$ld" >> "$GITHUB_OUTPUT"
+        export LD_LIBRARY_PATH="$ld"
+
+        # venv de ferramentas: pip atualizado (o vigia resolve requirements com ele) e, depois, o Semgrep.
+        # Se não der para criar, a análise segue: requirements caem para as versões fixadas, com aviso.
+        vpy="$VENV/bin/python"; [ "$RUNNER_OS" = "Windows" ] && vpy="$VENV/Scripts/python.exe"
+        if "$PY" -m venv "$VENV" && "$vpy" -m pip install --quiet --disable-pip-version-check --upgrade pip; then
+          echo "venv-python=$vpy" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::vigia - não consegui preparar o venv de ferramentas; requirements sem lockfile serão analisados só pelas versões fixadas."
+          echo "venv-python=" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Analisar dependências
       id: scan
@@ -124,8 +152,11 @@ runs:
         PYTHONUTF8: "1"
         PYTHONIOENCODING: utf-8
         VIGIA_CACHE: ${{ runner.temp }}/vigia-cache
+        VIGIA_PYTHON: ${{ steps.pyenv.outputs.venv-python }}
         PY: ${{ steps.pyenv.outputs.py }}
         LD_LIBRARY_PATH: ${{ steps.pyenv.outputs.ld }}
+        IN_RESOLVE: ${{ inputs.resolve-python }}
+        IN_ENVS: ${{ inputs.python-env }}
         IN_PATH: ${{ inputs.path }}
         IN_THRESHOLD: ${{ inputs.severity-threshold }}
         IN_FAIL_ON: ${{ inputs.fail-on }}
@@ -142,6 +173,8 @@ runs:
               --json-file-output "$OUT_DIR/vigia.json"
               --html-file-output "$OUT_DIR/vigia.html")
         [ "$IN_DEV" = "true" ] && args+=(--dev)
+        [ "$IN_RESOLVE" = "false" ] && args+=(--no-resolve)
+        for e in $IN_ENVS; do args+=(--python-env "$e"); done
         [ -n "$IN_IGNORE" ] && args+=(--ignore-file "$IN_IGNORE")
         [ "$IN_ANNOTATIONS" = "true" ] && args+=(--github-annotations)
         [ "$IN_SUMMARY" = "true" ] && args+=(--markdown-file-output "$GITHUB_STEP_SUMMARY")
@@ -173,14 +206,13 @@ runs:
       if: inputs.code == 'true' && runner.os != 'Windows'
       shell: bash
       env:
-        PY: ${{ steps.pyenv.outputs.py }}
         LD_LIBRARY_PATH: ${{ steps.pyenv.outputs.ld }}
-        VENV: ${{ runner.temp }}/vigia-semgrep
+        VPY: ${{ steps.pyenv.outputs.venv-python }}
         VER: ${{ inputs.semgrep-version }}
       run: |
-        "$PY" -m venv "$VENV"
-        "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check "semgrep${VER:+==$VER}"
-        "$VENV/bin/semgrep" --version
+        if [ -z "$VPY" ]; then echo "::error::vigia - sem venv de ferramentas para instalar o Semgrep."; exit 1; fi
+        "$VPY" -m pip install --quiet --disable-pip-version-check "semgrep${VER:+==$VER}"
+        "$(dirname "$VPY")/semgrep" --version
 
     - name: Analisar código
       id: code
@@ -190,7 +222,7 @@ runs:
         PYTHONPATH: ${{ github.action_path }}
         PYTHONUTF8: "1"
         PYTHONIOENCODING: utf-8
-        VIGIA_SEMGREP: ${{ runner.temp }}/vigia-semgrep/bin/semgrep
+        VIGIA_SEMGREP: ${{ runner.temp }}/vigia-venv/bin/semgrep
         SEMGREP_SEND_METRICS: "off"
         PY: ${{ steps.pyenv.outputs.py }}
         LD_LIBRARY_PATH: ${{ steps.pyenv.outputs.ld }}

@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import datetime as dt
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import npm_registry, osv
-from .parsers import Dependency, find_manifests, missing_lockfile_hints, parser_for
+from concurrent.futures import ThreadPoolExecutor
+
+from . import npm_registry, osv, pyresolve
+from .parsers import (Dependency, find_files, find_manifests, missing_lockfile_hints, parse_requirements,
+                      parser_for)
 from .severity import RANK, assess
 
 
@@ -46,6 +50,7 @@ class ScanResult:
     hints: list[str]
     errors: list[str]
     parent_fixes: dict = field(default_factory=dict)
+    environments: list[str] = field(default_factory=list)  # ambientes Python lidos com --python-env
 
     @property
     def remediations(self) -> list[Remediation]:
@@ -154,25 +159,145 @@ def _is_ignored(f: Finding, ignores: dict[str, dt.date | None]) -> bool:
     return False
 
 
+def _rel(p: Path, base: Path) -> str:
+    """Caminho relativo ao diretório atual (raiz do repo no CI) quando possível."""
+    absolute = Path(os.path.abspath(p))  # sem resolver links: um venv/bin/python é um link para outro Python
+    for cand in (absolute, p.resolve()):
+        for b in (Path.cwd(), base):
+            try:
+                return str(cand.relative_to(b))
+            except ValueError:
+                pass
+    return str(absolute)
+
+
+_PY_LOCKS = ("poetry.lock", "uv.lock", "Pipfile.lock", "pdm.lock")
+
+
+def _python_without_lock(target: Path) -> tuple[list[Path], list[str]]:
+    """pyproject.toml PEP 621 sem lockfile nem requirements ao lado (para resolver), e dicas para o resto."""
+    out, hints = [], []
+    for pp in find_files(target, lambda p: p.name == "pyproject.toml"):
+        d = pp.parent
+        if any((d / n).exists() for n in _PY_LOCKS) or any(d.glob("requirements*.txt")):
+            continue
+        if pyresolve.pep621_dependencies(pp):
+            out.append(pp)
+        elif "[tool.poetry" in pp.read_text(encoding="utf-8", errors="replace"):
+            hints.append(f"{_rel(pp, target)}: projeto Poetry sem poetry.lock — rode `poetry lock` para que as "
+                         "dependências sejam analisadas.")
+    return out, hints
+
+
+def _resolve_python(jobs: list[tuple[Path, str]], resolver: str | None, use_cache: bool, progress):
+    """Resolve requirements*.txt / pyproject.toml com o pip. Em falha, cai para as versões fixadas (==)."""
+    deps: list[Dependency] = []
+    hints: list[str] = []
+    resolved_open: dict[str, list[str]] = {}
+    try:
+        python = pyresolve.resolver_python(resolver)
+        pyver = pyresolve.check_resolver(python)
+        global_error = None
+    except pyresolve.ResolveError as e:
+        python, pyver, global_error = None, None, str(e)
+    if pyver:
+        progress(f"Resolvendo dependências de {len(jobs)} arquivo(s) Python com o pip (Python {pyver})…")
+
+    def one(job):
+        path, rel = job
+        if global_error:
+            raise pyresolve.ResolveError(global_error)
+        if path.name == "pyproject.toml":
+            return pyresolve.resolve_pyproject(path, rel, python, use_cache), []
+        return pyresolve.resolve_requirements(path, rel, python, use_cache)
+
+    def safe(job):
+        try:
+            return job, one(job), None
+        except Exception as e:  # noqa: BLE001 — qualquer falha vira fallback com aviso
+            return job, None, f"{e}" if isinstance(e, pyresolve.ResolveError) else f"{e.__class__.__name__}: {e}"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(safe, jobs))
+    if global_error:
+        hints.append(f"⚠ Não foi possível usar o pip para resolver as dependências Python ({global_error}). "
+                     f"{len(jobs)} arquivo(s) analisados só com as versões fixadas com ==, sem as transitivas.")
+    for (path, rel), got, err in results:
+        is_req = path.name != "pyproject.toml"
+        if got is not None:
+            got, dropped = got
+            if dropped:
+                hints.append(f"⚠ {rel}: o pip não encontrou {', '.join(dropped)} (índice privado ou nome errado?); "
+                             "esses pacotes e as dependências deles ficaram fora da análise.")
+        loose = pyresolve.unpinned(path) if is_req else pyresolve.unpinned_specs(
+            pyresolve.pep621_dependencies(path) or [])
+        if got is not None:
+            deps += got
+            if loose:
+                resolved_open[rel] = loose
+            continue
+        pinned = [dataclasses.replace(d, source=rel) for d in parse_requirements(path)] if is_req else []
+        deps += pinned
+        if global_error:
+            if loose and is_req:
+                hints.append(f"⚠ {rel}: sem versão fixa (não analisados): {', '.join(loose[:8])}"
+                             f"{'…' if len(loose) > 8 else ''}.")
+            elif not is_req:
+                hints.append(f"⚠ {rel}: dependências não analisadas.")
+            continue
+        msg = f"⚠ {rel}: não foi possível resolver as dependências com o pip ({err}). "
+        msg += (f"Analisadas só as {len(pinned)} versões fixadas com ==, sem as transitivas"
+                if is_req else "Dependências não analisadas")
+        if loose and is_req:
+            msg += f"; sem versão fixa: {', '.join(loose[:8])}{'…' if len(loose) > 8 else ''}"
+        hints.append(msg + ".")
+    if resolved_open:
+        total = sum(len(v) for v in resolved_open.values())
+        hints.append(f"{len(resolved_open)} arquivo(s) Python têm {total} pacote(s) sem versão fixa: analisadas as "
+                     f"versões que o pip instalaria hoje (Python {pyver}), com as transitivas. Um ambiente já "
+                     "instalado pode ter outras — use --python-env para analisá-lo, ou fixe versões/gere lockfile.")
+    return deps, hints
+
+
 def scan(target: Path, include_dev: bool = False, use_cache: bool = True,
          ignore_file: Path | None = None, progress=lambda msg: None,
-         parent_upgrades: bool = True) -> ScanResult:
+         parent_upgrades: bool = True, resolve_python: bool = True, resolver: str | None = None,
+         python_envs: list[Path] | tuple = ()) -> ScanResult:
     target = target.resolve()
     base = target if target.is_dir() else target.parent
     manifests = find_manifests(target)
     errors: list[str] = []
     deps: list[Dependency] = []
+    py_jobs: list[tuple[Path, str]] = []
+    pre_hints: list[str] = []
     for m in manifests:
-        try:  # caminhos relativos ao diretório atual (raiz do repo no CI) quando possível
-            rel = str(m.relative_to(Path.cwd()))
-        except ValueError:
-            rel = str(m.relative_to(base))
+        rel = _rel(m, base)
+        fn = parser_for(m)
+        if resolve_python and fn is parse_requirements:
+            py_jobs.append((m, rel))
+            continue
         try:
-            parsed = parser_for(m)(m)
+            parsed = fn(m)
         except Exception as e:  # noqa: BLE001 — um arquivo ruim não deve derrubar a análise
             errors.append(f"{rel}: não foi possível ler ({e.__class__.__name__}: {e})")
             continue
         deps += [dataclasses.replace(d, source=rel) for d in parsed]
+    if resolve_python:
+        pyprojects, pp_hints = _python_without_lock(target)
+        pre_hints += pp_hints
+        manifests = manifests + pyprojects
+        py_jobs += [(pp, _rel(pp, base)) for pp in pyprojects]
+    if py_jobs:
+        got, py_hints = _resolve_python(py_jobs, resolver, use_cache, progress)
+        deps += got
+        pre_hints += py_hints
+
+    environments = []
+    for env in python_envs:
+        label = _rel(Path(env), base)
+        progress(f"Lendo pacotes instalados em {label}…")
+        deps += pyresolve.environment_dependencies(Path(env), label)  # erro aqui é fatal: foi pedido explicitamente
+        environments.append(label)
 
     all_deps = deps
     deps = [d for d in deps if include_dev or not d.dev]
@@ -222,7 +347,7 @@ def scan(target: Path, include_dev: bool = False, use_cache: bool = True,
             (ignored if _is_ignored(f, ignores) else findings).append(f)
 
     findings.sort(key=lambda f: (-RANK[f.severity], -(f.score or 0), f.dep.name))
-    result = ScanResult(target, manifests, unique, findings, ignored, [], errors)
+    result = ScanResult(target, manifests, unique, findings, ignored, [], errors, environments=environments)
 
     if parent_upgrades:
         # Para cada transitiva do npm, tenta da correção mais alta para a mais baixa: a primeira versão
@@ -251,7 +376,7 @@ def scan(target: Path, include_dev: bool = False, use_cache: bool = True,
                                 and version_key(f.recommended_fix) <= version_key(fixed_to))
                 result.parent_fixes[dep] = (top, cur, parent_v, covered, len(fs))
 
-    hints = missing_lockfile_hints(target, manifests)
+    hints = pre_hints + missing_lockfile_hints(target, manifests)
     if not include_dev and len(all_deps) != len(deps):
         hints.append(f"{len(all_deps) - len(deps)} dependências de desenvolvimento ignoradas (use --dev para incluir).")
     result.hints = hints

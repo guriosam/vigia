@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import __version__, report
 from .osv import OSVError
+from .pyresolve import ResolveError
 from .scanner import scan
 from .severity import passes
 
@@ -34,6 +35,13 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--ignore-file", metavar="ARQ", help="arquivo de exceções (padrão: <projeto>/.vigiaignore)")
     t.add_argument("--no-parent-upgrades", action="store_true",
                    help="não consulta o registro do npm para sugerir upgrade do pacote pai")
+    t.add_argument("--python-env", action="append", metavar="CAMINHO", default=[],
+                   help="analisa os pacotes instalados num ambiente Python: pasta do venv, site-packages ou "
+                        "executável python (como o Snyk faz com requirements.txt). Pode repetir")
+    t.add_argument("--no-resolve", action="store_true",
+                   help="não resolve requirements*.txt/pyproject.toml com o pip: usa só as versões fixadas com ==")
+    t.add_argument("--resolver-python", metavar="PYTHON",
+                   help="Python (com pip 22.2+) usado para resolver; padrão: $VIGIA_PYTHON ou o que roda o vigia")
     t.add_argument("--no-cache", action="store_true", help="não usa o cache local de vulnerabilidades")
     t.add_argument("--no-color", action="store_true", help="desativa cores")
     t.add_argument("--fail-on", choices=["all", "upgradable", "none"], default="all",
@@ -113,12 +121,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = scan(target, include_dev=args.dev, use_cache=not args.no_cache,
                       ignore_file=Path(args.ignore_file) if args.ignore_file else None, progress=progress,
-                      parent_upgrades=not args.no_parent_upgrades)
-    except OSVError as e:
+                      parent_upgrades=not args.no_parent_upgrades, resolve_python=not args.no_resolve,
+                      resolver=args.resolver_python, python_envs=[Path(e) for e in args.python_env])
+    except (OSVError, ResolveError) as e:
         print(f"Erro: {e}", file=sys.stderr)
         return EXIT_ERROR
 
-    if not result.manifests:
+    if not result.manifests and not result.environments:
         print("Nenhum arquivo de dependências suportado encontrado "
               "(package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt, poetry.lock, Pipfile.lock, "
               "uv.lock, go.mod, Cargo.lock, composer.lock, Gemfile.lock, pom.xml, gradle.lockfile, "

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import json
+from pathlib import Path
 from collections import Counter
 
 from . import __version__
@@ -35,6 +36,8 @@ def text(result: ScanResult, color: bool = True, threshold: str = "low") -> str:
     if result.manifests:
         lines.append("Arquivos analisados: " + ", ".join(str(m.relative_to(
             result.root if result.root.is_dir() else result.root.parent)) for m in result.manifests))
+    if result.environments:
+        lines.append("Ambientes Python analisados: " + ", ".join(result.environments))
     lines.append(f"Dependências testadas: {len(result.dependencies)}")
     lines.append("")
 
@@ -154,6 +157,7 @@ def to_json(result: ScanResult) -> str:
         "ok": not result.findings,
         "dependencyCount": len(result.dependencies),
         "manifests": [str(m) for m in result.manifests],
+        "environments": result.environments,
         "summary": {l: counts[l] for l in reversed(LEVELS)},
         "vulnerabilities": [_finding_dict(f) for f in result.findings],
         "remediation": [{"package": r.dep.name, "from": r.dep.version, "upgradeTo": r.upgrade_to,
@@ -268,7 +272,9 @@ def to_markdown(result: ScanResult, threshold: str = "low") -> str:
     icon = {"critical": "🟣", "high": "🔴", "medium": "🟠", "low": "🔵", "unknown": "⚪"}
     out = ["## 🛡️ vigia — vulnerabilidades em dependências", ""]
     out.append(f"**{len(result.dependencies)}** dependências analisadas em "
-               f"{len(result.manifests)} arquivo(s).")
+               f"{len(result.manifests)} arquivo(s)"
+               + (f" e {len(result.environments)} ambiente(s) Python ({', '.join(f'`{e}`' for e in result.environments)})"
+                  if result.environments else "") + ".")
     out.append("")
     if not shown:
         out.append("✅ **Nenhuma vulnerabilidade conhecida encontrada.**")
@@ -329,10 +335,13 @@ def to_github_annotations(result: ScanResult, threshold: str = "low") -> str:
             f"[{_LABEL[f.severity]}] {f.dep.name}@{f.dep.version} {f.id} — {f.summary}" for f in findings[:10])
         if len(findings) > 10:
             body += f"\n… e mais {len(findings) - 10}"
-        return (f"::{level[worst]} file={source},line=1,title={_gh_escape(title).replace(',', '%2C')}"
+        # ambiente Python (--python-env) não é arquivo do repo: anotação sem arquivo
+        loc = f"file={source},line=1," if Path(source).is_file() else ""
+        return (f"::{level[worst]} {loc}title={_gh_escape(title).replace(',', '%2C')}"
                 f"::{_gh_escape(body)}")
 
-    lines = []
+    # avisos de cobertura (ex.: requirements que não puderam ser resolvidos) também aparecem no PR
+    lines = [f"::warning title=vigia - cobertura::{_gh_escape(h[2:])}" for h in result.hints if h.startswith("⚠")]
     for it in plan:
         title = f"{it.package}@{it.current}: {len(it.findings)} vulnerabilidade(s)"
         first = (f"Atualize para {it.target}" + (" (muda a versão major)" if it.major_bump else "") + "."

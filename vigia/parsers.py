@@ -420,8 +420,12 @@ def parser_for(path: Path):
 
 
 def find_manifests(root: Path, max_depth: int = 6) -> list[Path]:
+    return find_files(root, lambda p: parser_for(p) is not None, max_depth)
+
+
+def find_files(root: Path, match, max_depth: int = 6) -> list[Path]:
     if root.is_file():
-        return [root] if parser_for(root) else []
+        return [root] if match(root) else []
     found = []
 
     def walk(d: Path, depth: int) -> None:
@@ -433,7 +437,7 @@ def find_manifests(root: Path, max_depth: int = 6) -> list[Path]:
             if e.is_dir():
                 if depth < max_depth and e.name not in SKIP_DIRS and not e.name.startswith("."):
                     walk(e, depth + 1)
-            elif parser_for(e):
+            elif match(e):
                 found.append(e)
 
     walk(root, 0)
