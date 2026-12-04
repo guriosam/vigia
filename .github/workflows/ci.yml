@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:24.04
     steps:
-      - run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 git ca-certificates >/dev/null
+      - run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 git ca-certificates libssl3t64 libffi8 zlib1g libbz2-1.0 liblzma5 libsqlite3-0 libreadline8t64 >/dev/null
       - uses: actions/checkout@v7
       - name: Confere que o Python do sistema não tem venv
         shell: bash
