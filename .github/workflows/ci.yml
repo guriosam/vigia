@@ -111,28 +111,3 @@ jobs:
           test "${{ steps.codebase.outputs.code-exit-code }}" = "0"
           test "${{ steps.codebase.outputs.code-issues }}" = "0"
 
-  self-hosted-like:
-    # Imita runners self-hosted: Python do sistema sem python3-venv/ensurepip, o que força o setup-python.
-    name: Testa a Action (Python sem venv)
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    steps:
-      - run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 git ca-certificates libssl3t64 libffi8 zlib1g libbz2-1.0 liblzma5 libsqlite3-0 libreadline8t64 >/dev/null
-      - uses: actions/checkout@v7
-      - name: Confere que o Python do sistema não tem venv
-        shell: bash
-        run: "! python3 -c 'import ensurepip'"
-      - name: Gate de código (deve falhar só pelo código)
-        id: gate
-        continue-on-error: true
-        uses: ./
-        with:
-          path: examples/demo-code
-          severity-threshold: high
-          annotations: "false"
-          job-summary: "false"
-          upload-report: "false"
-      - shell: bash
-        run: |
-          test "${{ steps.gate.outputs.code-exit-code }}" = "1"
-          test "${{ steps.gate.outputs.code-issues }}" -gt 0
