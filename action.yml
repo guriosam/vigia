@@ -100,6 +100,22 @@ runs:
         python-version: "3.12"
         update-environment: false
 
+    - name: Preparar Python
+      id: pyenv
+      shell: bash
+      env:
+        PY: ${{ steps.py.outputs.bin || steps.setup.outputs.python-path }}
+        FROM_SETUP: ${{ steps.py.outputs.bin == '' }}
+      run: |
+        echo "py=$PY" >> "$GITHUB_OUTPUT"
+        # Com update-environment: false o setup-python não exporta LD_LIBRARY_PATH, e o Python dele (compilado com
+        # --enable-shared) não acha a libpython. Passamos o caminho só para os passos desta Action.
+        ld="${LD_LIBRARY_PATH:-}"
+        if [ "$FROM_SETUP" = "true" ] && [ "$RUNNER_OS" = "Linux" ]; then
+          ld="$(dirname "$(dirname "$PY")")/lib${ld:+:$ld}"
+        fi
+        echo "ld=$ld" >> "$GITHUB_OUTPUT"
+
     - name: Analisar dependências
       id: scan
       shell: bash
@@ -108,7 +124,8 @@ runs:
         PYTHONUTF8: "1"
         PYTHONIOENCODING: utf-8
         VIGIA_CACHE: ${{ runner.temp }}/vigia-cache
-        PY: ${{ steps.py.outputs.bin || steps.setup.outputs.python-path }}
+        PY: ${{ steps.pyenv.outputs.py }}
+        LD_LIBRARY_PATH: ${{ steps.pyenv.outputs.ld }}
         IN_PATH: ${{ inputs.path }}
         IN_THRESHOLD: ${{ inputs.severity-threshold }}
         IN_FAIL_ON: ${{ inputs.fail-on }}
@@ -119,7 +136,6 @@ runs:
         OUT_DIR: ${{ runner.temp }}/vigia
       run: |
         mkdir -p "$OUT_DIR"
-        echo "py=$PY" >> "$GITHUB_OUTPUT"
         args=(test "$IN_PATH" --no-color
               --severity-threshold "$IN_THRESHOLD" --fail-on "$IN_FAIL_ON"
               --sarif-file-output "$OUT_DIR/vigia.sarif"
@@ -157,7 +173,8 @@ runs:
       if: inputs.code == 'true' && runner.os != 'Windows'
       shell: bash
       env:
-        PY: ${{ steps.scan.outputs.py }}
+        PY: ${{ steps.pyenv.outputs.py }}
+        LD_LIBRARY_PATH: ${{ steps.pyenv.outputs.ld }}
         VENV: ${{ runner.temp }}/vigia-semgrep
         VER: ${{ inputs.semgrep-version }}
       run: |
@@ -175,7 +192,8 @@ runs:
         PYTHONIOENCODING: utf-8
         VIGIA_SEMGREP: ${{ runner.temp }}/vigia-semgrep/bin/semgrep
         SEMGREP_SEND_METRICS: "off"
-        PY: ${{ steps.scan.outputs.py }}
+        PY: ${{ steps.pyenv.outputs.py }}
+        LD_LIBRARY_PATH: ${{ steps.pyenv.outputs.ld }}
         IN_PATH: ${{ inputs.path }}
         IN_THRESHOLD: ${{ inputs.severity-threshold }}
         IN_FAIL_ON: ${{ inputs.fail-on }}
