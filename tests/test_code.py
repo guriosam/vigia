@@ -59,5 +59,29 @@ class GroupingTests(unittest.TestCase):
             tmp.unlink()
 
 
+    def test_resolve_baseline_uses_merge_base(self):
+        import subprocess
+        import tempfile
+        from vigia.code import SemgrepError, resolve_baseline
+
+        def git(*a):
+            return subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        with tempfile.TemporaryDirectory() as d:
+            git("init", "-q", "-b", "develop")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            fork = git("rev-parse", "HEAD")
+            git("checkout", "-q", "-b", "feature")
+            git("commit", "-q", "--allow-empty", "-m", "pr")
+            git("checkout", "-q", "develop")
+            git("commit", "-q", "--allow-empty", "-m", "develop avançou")
+            git("checkout", "-q", "feature")
+            commit, root = resolve_baseline(Path(d), "develop")
+            self.assertEqual(commit, fork)
+            self.assertEqual(root.resolve(), Path(d).resolve())
+            with self.assertRaises(SemgrepError):
+                resolve_baseline(Path(d), "nao-existe")
+
+
 if __name__ == "__main__":
     unittest.main()

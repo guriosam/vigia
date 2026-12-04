@@ -20,7 +20,10 @@ def text(result: CodeResult, color: bool = True, threshold: str = "low") -> str:
     c = (lambda code, s: f"{code}{s}{RESET}") if color else (lambda code, s: s)
     shown = _shown(result, threshold)
     lines = [c(BOLD, f"vigia {__version__} — análise de código (Semgrep)"), "",
-             f"Alvo: {result.root}", f"Arquivos analisados: {result.files_scanned}", ""]
+             f"Alvo: {result.root}", f"Arquivos analisados: {result.files_scanned}"]
+    if result.baseline:
+        lines.append(f"Só problemas introduzidos desde {result.baseline[:10]}")
+    lines.append("")
     for f in shown:
         sev = c(_COLORS[f.severity], f"✗ [{_LABEL[f.severity]}]")
         lines.append(f"{sev} {c(BOLD, f.title)}")
@@ -57,7 +60,7 @@ def to_json(result: CodeResult) -> str:
     counts = Counter(f.severity for f in result.findings)
     return json.dumps({"tool": {"name": "vigia-code", "version": __version__, "engine": "semgrep"},
                        "target": str(result.root), "ok": not result.findings,
-                       "filesScanned": result.files_scanned,
+                       "filesScanned": result.files_scanned, "baseline": result.baseline,
                        "summary": {l: counts[l] for l in CODE_LEVELS},
                        "issues": [_dict(f) for f in result.findings],
                        "ignored": [f.rule for f in result.ignored], "errors": result.errors},
@@ -93,7 +96,8 @@ def to_markdown(result: CodeResult, threshold: str = "low") -> str:
     shown = _shown(result, threshold)
     counts = Counter(f.severity for f in shown)
     out = ["## 🔎 vigia — análise de código", "",
-           f"**{result.files_scanned}** arquivos analisados com Semgrep.", ""]
+           f"**{result.files_scanned}** arquivos analisados com Semgrep."
+           + (f" Só problemas **introduzidos** desde `{result.baseline[:10]}`." if result.baseline else ""), ""]
     if not shown:
         out.append("✅ **Nenhum problema de segurança encontrado no código.**")
     else:

@@ -27,6 +27,12 @@ inputs:
   code-config:
     description: "Regras do Semgrep, separadas por espaço (ex.: 'p/default p/secrets')."
     default: "p/default"
+  code-baseline:
+    description: >
+      Análise de código só com problemas introduzidos desde esta referência git (como a checagem de PR do Snyk).
+      "auto" = em pull_request, compara com a branch de destino; nos outros eventos, analisa tudo.
+      "none" = sempre analisa tudo. Para comparar com o ponto em que a branch saiu, use checkout com fetch-depth: 0.
+    default: "auto"
   semgrep-version:
     description: "Versão do Semgrep (vazio = mais recente)."
     default: ""
@@ -174,6 +180,8 @@ runs:
         IN_FAIL_ON: ${{ inputs.fail-on }}
         IN_IGNORE: ${{ inputs.ignore-file }}
         IN_CONFIG: ${{ inputs.code-config }}
+        IN_BASELINE: ${{ inputs.code-baseline }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
         IN_ANNOTATIONS: ${{ inputs.annotations }}
         IN_SUMMARY: ${{ inputs.job-summary }}
         OUT_DIR: ${{ runner.temp }}/vigia
@@ -186,6 +194,19 @@ runs:
         [ -n "$IN_IGNORE" ] && args+=(--ignore-file "$IN_IGNORE")
         [ "$IN_ANNOTATIONS" = "true" ] && args+=(--github-annotations)
         [ "$IN_SUMMARY" = "true" ] && args+=(--markdown-file-output "$GITHUB_STEP_SUMMARY")
+
+        baseline=""
+        case "$IN_BASELINE" in
+          auto) baseline="$BASE_SHA" ;;
+          none|"") ;;
+          *) baseline="$IN_BASELINE" ;;
+        esac
+        if [ -n "$baseline" ]; then
+          if ! git cat-file -e "${baseline}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --quiet origin "$baseline" || echo "::warning::vigia - não consegui buscar $baseline"
+          fi
+          args+=(--baseline-ref "$baseline")
+        fi
 
         set +e
         "$PY" -m vigia "${args[@]}"

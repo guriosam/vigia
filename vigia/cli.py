@@ -52,6 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--ignore-file", metavar="ARQ")
     k.add_argument("--no-color", action="store_true")
     k.add_argument("--fail-on", choices=["all", "none"], default="all")
+    k.add_argument("--baseline-ref", metavar="REF",
+                   help="só reporta problemas introduzidos desde REF (ex.: origin/develop), como a checagem de PR do Snyk")
     return p
 
 
@@ -73,7 +75,8 @@ def main_code(args) -> int:
     color = not args.no_color and sys.stdout.isatty() and "NO_COLOR" not in os.environ
     progress = (lambda m: None) if args.json else (lambda m: print(m, file=sys.stderr))
     try:
-        result = scan_code(target, args.config, Path(args.ignore_file) if args.ignore_file else None, progress)
+        result = scan_code(target, args.config, Path(args.ignore_file) if args.ignore_file else None, progress,
+                           baseline_ref=args.baseline_ref)
     except SemgrepError as e:
         print(f"Erro: {e}", file=sys.stderr)
         return EXIT_ERROR

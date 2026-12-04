@@ -73,13 +73,16 @@ def find_semgrep() -> str | None:
     return os.environ.get("VIGIA_SEMGREP") or shutil.which("semgrep")
 
 
-def run_semgrep(target: Path, configs: list[str], semgrep: str, timeout: int = 1800) -> dict:
+def run_semgrep(target: Path, configs: list[str], semgrep: str, timeout: int = 1800,
+                baseline: str | None = None, cwd: Path | None = None) -> dict:
     cmd = [semgrep, "scan", "--json", "--metrics=off", "--quiet", "--disable-version-check"]
     for c in configs:
         cmd += ["--config", c]
+    if baseline:
+        cmd += ["--baseline-commit", baseline]
     cmd.append(str(target))
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     except subprocess.TimeoutExpired as e:
         raise SemgrepError(f"Semgrep passou de {timeout}s") from e
     if not proc.stdout.strip():
@@ -145,6 +148,27 @@ class CodeResult:
     ignored: list[CodeFinding]
     errors: list[str]
     files_scanned: int
+    baseline: str | None = None  # commit de comparação: só achados introduzidos depois dele
+
+
+def _git(repo: Path, *args: str) -> str | None:
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def resolve_baseline(repo: Path, ref: str) -> tuple[str, Path]:
+    """(commit, raiz do repositório) para comparar. Usa o merge-base com HEAD (o ponto em que a branch saiu
+    de `ref`), como o Snyk faz no PR; sem histórico suficiente, usa o próprio `ref`."""
+    root = _git(repo, "rev-parse", "--show-toplevel")
+    if not root:
+        raise SemgrepError(f"--baseline-ref exige um repositório git ({repo} não é)")
+    commit = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if not commit:
+        raise SemgrepError(f"Referência de baseline não encontrada: {ref} (faça fetch dela antes)")
+    return _git(repo, "merge-base", commit, "HEAD") or commit, Path(root)
 
 
 def load_code_ignores(path: Path) -> set[str]:
@@ -164,14 +188,18 @@ def _ignored(f: CodeFinding, ignores: set[str]) -> bool:
 
 
 def scan_code(target: Path, configs: list[str] | None = None, ignore_file: Path | None = None,
-              progress=lambda m: None) -> CodeResult:
+              progress=lambda m: None, baseline_ref: str | None = None) -> CodeResult:
     semgrep = find_semgrep()
     if not semgrep:
         raise SemgrepError("Semgrep não encontrado. Instale com `pipx install semgrep` (ou `pip install semgrep`).")
     target = target.resolve()
     configs = configs or DEFAULT_CONFIGS
+    baseline = cwd = None
+    if baseline_ref:
+        baseline, cwd = resolve_baseline(target if target.is_dir() else target.parent, baseline_ref)
+        progress(f"Só problemas introduzidos desde {baseline[:10]} ({baseline_ref}).")
     progress(f"Rodando Semgrep ({', '.join(configs)})…")
-    data = run_semgrep(target, configs, semgrep)
+    data = run_semgrep(target, configs, semgrep, baseline=baseline, cwd=cwd)
     findings = parse_results(data, target)
     base = target if target.is_dir() else target.parent
     ignores = load_code_ignores(ignore_file or base / ".vigiaignore")
@@ -180,4 +208,4 @@ def scan_code(target: Path, configs: list[str] | None = None, ignore_file: Path 
     errors = [f"{e.get('path', '')}: {e.get('message', e.get('type', 'erro'))}".strip(": ")[:300]
               for e in data.get("errors", []) if e.get("level", "error") == "error"]
     scanned = len((data.get("paths") or {}).get("scanned", []))
-    return CodeResult(target, kept, ignored, errors, scanned)
+    return CodeResult(target, kept, ignored, errors, scanned, baseline)

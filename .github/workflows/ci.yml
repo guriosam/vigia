@@ -91,3 +91,22 @@ jobs:
           test "${{ steps.codegate.outcome }}" = "failure"
           test "${{ steps.codegate.outputs.exit-code }}" = "3"
           test "${{ steps.codegate.outputs.code-exit-code }}" = "1"
+
+      - name: "Baseline: comparado com o próprio HEAD, nenhum problema é novo"
+        id: codebase
+        if: runner.os != 'Windows'
+        uses: ./
+        with:
+          path: examples/demo-code
+          severity-threshold: high
+          code-baseline: HEAD
+          annotations: "false"
+          job-summary: "false"
+          upload-report: "false"
+
+      - name: Confere o baseline
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          test "${{ steps.codebase.outputs.code-exit-code }}" = "0"
+          test "${{ steps.codebase.outputs.code-issues }}" = "0"

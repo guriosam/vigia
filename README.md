@@ -69,6 +69,13 @@ traduz para a escala do Snyk Code: **alta / média / baixa** (não existe críti
 ou pasta com `test` no caminho vira **baixa**. Achados repetidos da mesma linha (várias regras para o mesmo
 problema) são agrupados.
 
+Em PR, para olhar só o que mudou (como a checagem de PR do Snyk), use `--baseline-ref`: só aparecem os
+problemas **introduzidos** desde o ponto em que a branch saiu dessa referência (exige git sem mudanças pendentes):
+
+```bash
+vigia code --baseline-ref origin/develop
+```
+
 Para ignorar, use comentários `# nosemgrep` no código ou linhas `code:<regra>` / `code:<regra>:<arquivo>` no
 `.vigiaignore`.
 
@@ -143,6 +150,7 @@ O que aparece no GitHub:
 | `report-name` | `vigia-report` | nome do artefato (mude se usar a Action 2× no mesmo workflow) |
 | `code` | `true` | roda também a análise de código (Semgrep; não roda em runners Windows) |
 | `code-config` | `p/default` | regras do Semgrep, separadas por espaço |
+| `code-baseline` | `auto` | `auto`: em `pull_request`, o código só reprova pelo que **o PR introduziu** (compara com a branch de destino); fora de PR analisa tudo. `none`: sempre tudo. Ou uma referência git. Use checkout com `fetch-depth: 0` |
 | `semgrep-version` | mais recente | fixa a versão do Semgrep |
 | `upload-sarif` | `false` | envia para Security › Code scanning* |
 
@@ -160,10 +168,11 @@ O que aparece no GitHub:
         run: echo "::warning::${{ steps.vigia.outputs.critical }} vulnerabilidades críticas"
 ```
 
-### Usando a partir de repositórios privados
+### Repositórios privados e de organizações
 
-Este repositório é privado. Para outros repositórios seus usarem a Action, ele precisa estar com
-**Settings › Actions › General › Access → "Accessible from repositories owned by the user"** (já configurado).
+O vigia é público, então qualquer repositório (inclusive privado ou de organização) pode usar `guriosam/vigia@v1`.
+Em runners self-hosted, o runner precisa de Python 3.11+ (ou acesso para o `setup-python` instalar) e de acesso
+à internet (OSV.dev, registro do npm e PyPI para instalar o Semgrep).
 
 ## Como funciona
 
