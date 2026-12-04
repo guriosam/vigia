@@ -85,7 +85,8 @@ runs:
       shell: bash
       run: |
         for bin in python3 python; do
-          if command -v "$bin" >/dev/null && "$bin" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+          # venv/ensurepip: o Semgrep é instalado num venv (alguns runners self-hosted têm Python sem python3-venv)
+          if command -v "$bin" >/dev/null && "$bin" -c 'import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
             echo "bin=$bin" >> "$GITHUB_OUTPUT"; exit 0
           fi
         done
