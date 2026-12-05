@@ -224,16 +224,53 @@ def _flatten(path: Path, drop: set[str], seen: set[Path] | None = None) -> list[
     return out
 
 
+def sibling_constraints(path: Path) -> list[Path]:
+    """constraints*.txt na mesma pasta: o par `pip install -r requirements.txt -c constraints.txt`."""
+    return sorted(p for p in path.parent.glob("constraints*.txt") if p.is_file())
+
+
+def constrained_names(files: list[Path]) -> set[str]:
+    """Pacotes com versão exata nos arquivos de constraints."""
+    names = set()
+    for f in files:
+        for raw in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.split(" #")[0].strip()
+            if _PINNED_RE.match(line) and (m := _NAME_RE.match(line)):
+                names.add(_norm_py(m.group(1)))
+    return names
+
+
 def resolve_requirements(path: Path, source: str, python: str | None = None, use_cache: bool = True,
-                         timeout: int = TIMEOUT) -> tuple[list[Dependency], list[str]]:
-    """(dependências, pacotes que o pip não encontrou e foram deixados de fora)."""
+                         timeout: int = TIMEOUT) -> tuple[list[Dependency], list[str], list[str]]:
+    """(dependências, pacotes que o pip não encontrou, constraints aplicados).
+
+    Um constraints*.txt ao lado do arquivo entra como -c: é assim que o Dockerfile costuma instalar, e são
+    essas as versões que vão para a imagem. Se ele conflitar com o arquivo (ex.: requirements-dev.txt de
+    outra época), resolve sem ele e levanta a ResolveError só se nem assim der.
+    """
     python = resolver_python(python)
     check_resolver(python)
-    files = _requirement_files(path)
+    constraints = sibling_constraints(path)
+    if constraints:
+        try:
+            deps, dropped = _resolve_req(path, source, python, use_cache, timeout, constraints)
+            return deps, dropped, [c.name for c in constraints]
+        except ResolveError as e:
+            if _MISSING_RE.search(str(e)) is None and "conflict" not in str(e).lower() \
+                    and "ResolutionImpossible" not in str(e):
+                raise
+    deps, dropped = _resolve_req(path, source, python, use_cache, timeout, [])
+    return deps, dropped, []
+
+
+def _resolve_req(path: Path, source: str, python: str, use_cache: bool, timeout: int,
+                 constraints: list[Path]) -> tuple[list[Dependency], list[str]]:
+    files = _requirement_files(path) + [c.resolve() for c in constraints]
+    cargs = [a for c in constraints for a in ("-c", str(c.resolve()))]
 
     def compute():
         dropped: list[str] = []
-        args = ["-r", path.name]
+        args = ["-r", path.name, *cargs]
         with tempfile.TemporaryDirectory(prefix="vigia-req-") as tmp:
             while True:
                 try:
@@ -249,9 +286,9 @@ def resolve_requirements(path: Path, source: str, python: str | None = None, use
                     dropped += new
                     flat = Path(tmp) / "requirements.txt"
                     flat.write_text("\n".join(_flatten(path, set(dropped))) + "\n", encoding="utf-8")
-                    args = ["-r", str(flat)]
+                    args = ["-r", str(flat), *cargs]
 
-    report = _cached(_cache_key(files, python, "req"), use_cache, compute)
+    report = _cached(_cache_key(files, python, "req+c" if constraints else "req"), use_cache, compute)
     return deps_from_report(report, source), report.get("dropped", [])
 
 

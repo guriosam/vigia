@@ -49,6 +49,12 @@ inputs:
       "auto" = em pull_request, compara com a branch de destino; nos outros eventos, analisa tudo.
       "none" = sempre analisa tudo. Para comparar com o ponto em que a branch saiu, use checkout com fetch-depth: 0.
     default: "auto"
+  deps-baseline:
+    description: >
+      Dependências: só falha com vulnerabilidades que não existiam nesta referência git (as outras aparecem como
+      pré-existentes). "auto" = em pull_request, compara com a branch de destino; nos outros eventos, conta tudo.
+      "none" = sempre conta tudo. Sem baseline, um CVE novo contra algo que já está na branch deixa todo PR vermelho.
+    default: "auto"
   semgrep-version:
     description: "Versão do Semgrep (vazio = mais recente)."
     default: ""
@@ -156,6 +162,8 @@ runs:
         PY: ${{ steps.pyenv.outputs.py }}
         LD_LIBRARY_PATH: ${{ steps.pyenv.outputs.ld }}
         IN_RESOLVE: ${{ inputs.resolve-python }}
+        IN_DEPS_BASELINE: ${{ inputs.deps-baseline }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
         IN_ENVS: ${{ inputs.python-env }}
         IN_PATH: ${{ inputs.path }}
         IN_THRESHOLD: ${{ inputs.severity-threshold }}
@@ -175,12 +183,24 @@ runs:
         [ "$IN_DEV" = "true" ] && args+=(--dev)
         [ "$IN_RESOLVE" = "false" ] && args+=(--no-resolve)
         for e in $IN_ENVS; do args+=(--python-env "$e"); done
+        baseline=""
+        case "$IN_DEPS_BASELINE" in
+          auto) baseline="$BASE_SHA" ;;
+          none|"") ;;
+          *) baseline="$IN_DEPS_BASELINE" ;;
+        esac
+        if [ -n "$baseline" ]; then
+          if ! git cat-file -e "${baseline}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --quiet origin "$baseline" || echo "::warning::vigia - não consegui buscar $baseline"
+          fi
+          args+=(--baseline-ref "$baseline")
+        fi
         [ -n "$IN_IGNORE" ] && args+=(--ignore-file "$IN_IGNORE")
         [ "$IN_ANNOTATIONS" = "true" ] && args+=(--github-annotations)
         [ "$IN_SUMMARY" = "true" ] && args+=(--markdown-file-output "$GITHUB_STEP_SUMMARY")
 
         set +e
-        "$PY" -m vigia "${args[@]}"
+        "$PY" -P -m vigia "${args[@]}"
         code=$?
         set -e
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
@@ -260,7 +280,7 @@ runs:
         fi
 
         set +e
-        "$PY" -m vigia "${args[@]}"
+        "$PY" -P -m vigia "${args[@]}"
         code=$?
         set -e
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"

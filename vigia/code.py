@@ -20,6 +20,8 @@ from pathlib import Path
 from .severity import RANK
 
 DEFAULT_CONFIGS = ["p/default"]
+# regras do vigia (o que o Snyk Code acusa e os pacotes públicos não): somadas às escolhidas
+VIGIA_RULES = Path(__file__).parent / "rules"
 
 _SEMGREP_TO_LEVEL = {
     "CRITICAL": "high", "ERROR": "high", "HIGH": "high",
@@ -188,17 +190,19 @@ def _ignored(f: CodeFinding, ignores: set[str]) -> bool:
 
 
 def scan_code(target: Path, configs: list[str] | None = None, ignore_file: Path | None = None,
-              progress=lambda m: None, baseline_ref: str | None = None) -> CodeResult:
+              progress=lambda m: None, baseline_ref: str | None = None, vigia_rules: bool = True) -> CodeResult:
     semgrep = find_semgrep()
     if not semgrep:
         raise SemgrepError("Semgrep não encontrado. Instale com `pipx install semgrep` (ou `pip install semgrep`).")
     target = target.resolve()
-    configs = configs or DEFAULT_CONFIGS
+    configs = list(configs or DEFAULT_CONFIGS)
+    if vigia_rules and VIGIA_RULES.is_dir() and str(VIGIA_RULES) not in configs:
+        configs.append(str(VIGIA_RULES))
     baseline = cwd = None
     if baseline_ref:
         baseline, cwd = resolve_baseline(target if target.is_dir() else target.parent, baseline_ref)
         progress(f"Só problemas introduzidos desde {baseline[:10]} ({baseline_ref}).")
-    progress(f"Rodando Semgrep ({', '.join(configs)})…")
+    progress(f"Rodando Semgrep ({', '.join('regras do vigia' if c == str(VIGIA_RULES) else c for c in configs)})…")
     data = run_semgrep(target, configs, semgrep, baseline=baseline, cwd=cwd)
     findings = parse_results(data, target)
     base = target if target.is_dir() else target.parent

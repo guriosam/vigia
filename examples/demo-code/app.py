@@ -38,3 +38,8 @@ def weak_hash(pw):
 
 if __name__ == "__main__":
     app.run(debug=True, host="0.0.0.0")
+
+
+# Segredo no código: os pacotes públicos do Semgrep não acusam, as regras do vigia sim (como o Snyk Code).
+def llm_client(OpenAI):
+    return OpenAI(base_url="https://llm.local", api_key="not-empty")

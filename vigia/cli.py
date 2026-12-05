@@ -9,7 +9,7 @@ from pathlib import Path
 from . import __version__, report
 from .osv import OSVError
 from .pyresolve import ResolveError
-from .scanner import scan
+from .scanner import apply_baseline, scan
 from .severity import passes
 
 # Códigos de saída no mesmo espírito do `snyk test`
@@ -42,6 +42,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="não resolve requirements*.txt/pyproject.toml com o pip: usa só as versões fixadas com ==")
     t.add_argument("--resolver-python", metavar="PYTHON",
                    help="Python (com pip 22.2+) usado para resolver; padrão: $VIGIA_PYTHON ou o que roda o vigia")
+    t.add_argument("--baseline-ref", metavar="REF",
+                   help="só conta vulnerabilidades que não existiam em REF (ex.: origin/develop), como a checagem "
+                        "de PR do Snyk; as que já existiam aparecem como pré-existentes")
     t.add_argument("--no-cache", action="store_true", help="não usa o cache local de vulnerabilidades")
     t.add_argument("--no-color", action="store_true", help="desativa cores")
     t.add_argument("--fail-on", choices=["all", "upgradable", "none"], default="all",
@@ -60,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--ignore-file", metavar="ARQ")
     k.add_argument("--no-color", action="store_true")
     k.add_argument("--fail-on", choices=["all", "none"], default="all")
+    k.add_argument("--no-vigia-rules", action="store_true",
+                   help="não soma as regras do próprio vigia (segredos no código, como o Snyk Code acusa)")
     k.add_argument("--baseline-ref", metavar="REF",
                    help="só reporta problemas introduzidos desde REF (ex.: origin/develop), como a checagem de PR do Snyk")
     return p
@@ -84,7 +89,7 @@ def main_code(args) -> int:
     progress = (lambda m: None) if args.json else (lambda m: print(m, file=sys.stderr))
     try:
         result = scan_code(target, args.config, Path(args.ignore_file) if args.ignore_file else None, progress,
-                           baseline_ref=args.baseline_ref)
+                           baseline_ref=args.baseline_ref, vigia_rules=not args.no_vigia_rules)
     except SemgrepError as e:
         print(f"Erro: {e}", file=sys.stderr)
         return EXIT_ERROR
@@ -118,11 +123,20 @@ def main(argv: list[str] | None = None) -> int:
     quiet = args.json
     progress = (lambda m: None) if quiet else (lambda m: print(m, file=sys.stderr))
 
+    ignore = Path(args.ignore_file).resolve() if args.ignore_file else (
+        (target if target.is_dir() else target.parent).resolve() / ".vigiaignore")
+    opts = dict(include_dev=args.dev, use_cache=not args.no_cache, ignore_file=ignore,
+                parent_upgrades=not args.no_parent_upgrades, resolve_python=not args.no_resolve,
+                resolver=args.resolver_python)
     try:
-        result = scan(target, include_dev=args.dev, use_cache=not args.no_cache,
-                      ignore_file=Path(args.ignore_file) if args.ignore_file else None, progress=progress,
-                      parent_upgrades=not args.no_parent_upgrades, resolve_python=not args.no_resolve,
-                      resolver=args.resolver_python, python_envs=[Path(e) for e in args.python_env])
+        result = scan(target, progress=progress, python_envs=[Path(e) for e in args.python_env], **opts)
+        if args.baseline_ref and (result.manifests or result.environments):
+            try:
+                apply_baseline(result, target, args.baseline_ref, progress, **opts)
+            except ResolveError as e:
+                # sem baseline o resultado fica mais rígido (tudo conta), nunca mais frouxo
+                result.hints.insert(0, f"⚠ Sem comparação com {args.baseline_ref} ({e}): "
+                                       "todas as vulnerabilidades contam.")
     except (OSVError, ResolveError) as e:
         print(f"Erro: {e}", file=sys.stderr)
         return EXIT_ERROR
@@ -137,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_NO_MANIFEST
 
     result.findings = [f for f in result.findings if passes(f.severity, args.severity_threshold)]
+    result.preexisting = [f for f in result.preexisting if passes(f.severity, args.severity_threshold)]
 
     if args.json:
         print(report.to_json(result))

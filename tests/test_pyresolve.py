@@ -65,11 +65,38 @@ class RequirementsTextTests(unittest.TestCase):
         with mock.patch.object(pyresolve, "check_resolver", return_value="3.12.0"), \
                 mock.patch.object(pyresolve, "python_info", return_value=("3.12.0", (24, 0))), \
                 mock.patch.object(pyresolve, "_run_pip", side_effect=fake_pip):
-            deps, dropped = pyresolve.resolve_requirements(self.d / "requirements.txt", "r.txt", "py",
+            deps, dropped, _ = pyresolve.resolve_requirements(self.d / "requirements.txt", "r.txt", "py",
                                                            use_cache=False)
         self.assertEqual(dropped, ["privado"])
         self.assertEqual(len(calls), 2)
         self.assertIn("urllib3", {d.name for d in deps})
+
+    def _resolve_with(self, fake):
+        with mock.patch.object(pyresolve, "check_resolver", return_value="3.12.0"), \
+                mock.patch.object(pyresolve, "python_info", return_value=("3.12.0", (24, 0))), \
+                mock.patch.object(pyresolve, "_run_pip", side_effect=fake):
+            return pyresolve.resolve_requirements(self.d / "requirements.txt", "r.txt", "py", use_cache=False)
+
+    def test_sibling_constraints_go_in_as_c(self):
+        (self.d / "constraints.txt").write_text("urllib3==1.26.20\nrequests==2.34.2\n")
+        calls = []
+        deps, _, used = self._resolve_with(lambda args, *a: calls.append(args) or REPORT)
+        self.assertEqual(used, ["constraints.txt"])
+        self.assertIn(str((self.d / "constraints.txt").resolve()), calls[0])
+        self.assertEqual(pyresolve.constrained_names([self.d / "constraints.txt"]), {"urllib3", "requests"})
+
+    def test_conflicting_constraints_fall_back_without_them(self):
+        (self.d / "constraints.txt").write_text("requests==1.0\n")
+        calls = []
+
+        def fake(args, *a):
+            calls.append(args)
+            if "-c" in args and str((self.d / "constraints.txt").resolve()) in args:
+                raise ResolveError("ERROR: ResolutionImpossible: conflicting dependencies")
+            return REPORT
+        _, _, used = self._resolve_with(fake)
+        self.assertEqual(used, [])
+        self.assertEqual(len(calls), 2)
 
     def test_pip_error_hides_index_credentials(self):
         msg = pyresolve._pip_error("ERROR: 401 for https://user:s3cr3t@pypi.empresa/simple/x")

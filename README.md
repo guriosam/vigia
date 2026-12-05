@@ -66,6 +66,9 @@ hoje, **com as transitivas e o caminho "introduzido por"**, sem instalar nada. U
 `$VIGIA_PYTHON` (ou `--resolver-python`, ou o que roda o vigia; precisa de pip 22.2+) e respeita a configuração
 do pip (`PIP_INDEX_URL`, `pip.conf`), então índices privados funcionam.
 
+- **`constraints*.txt` na mesma pasta entra como `-c`**, como no `pip install -r requirements.txt -c constraints.txt`
+  do Dockerfile: são essas as versões que vão para a imagem. Se ele conflitar com o arquivo (constraints de outra
+  plataforma, ex.: `torch==2.14.1+cpu` resolvido num Mac), o arquivo é resolvido sem ele, com aviso.
 - Pacote que o pip não encontra (índice privado indisponível, nome errado): fica de fora e o resto é resolvido, com aviso.
 - Conflito de versões, falha de build ou pip indisponível: o arquivo cai para as versões fixadas com `==`, com
   aviso listando o que ficou sem análise. No CI os avisos viram anotações.
@@ -95,10 +98,17 @@ vigia code src --config p/python --config p/secrets
 vigia code --severity-threshold high --sarif-file-output vigia-code.sarif
 ```
 
-Usa as regras públicas do Semgrep (padrão `p/default`, que cobre Python, JS/TS, Java, Go, Ruby, PHP, C#…) e
-traduz para a escala do Snyk Code: **alta / média / baixa** (não existe crítica para código) e tudo em arquivo
+Usa as regras públicas do Semgrep (padrão `p/default`, que cobre Python, JS/TS, Java, Go, Ruby, PHP, C#…) mais
+as **regras do próprio vigia** (`vigia/rules/`), para o que o Snyk Code acusa e os pacotes públicos não: senha
+escrita no código (`password="..."`, alta) e segredo escrito no código (`api_key="..."`, `token`,
+`client_secret`…, média; o Snyk chama de *Hardcoded Secret*). Só valores literais contam, e testes ficam de fora.
+`--no-vigia-rules` desliga. O resultado é traduzido para a escala do Snyk Code: **alta / média / baixa** (não existe crítica para código) e tudo em arquivo
 ou pasta com `test` no caminho vira **baixa**. Achados repetidos da mesma linha (várias regras para o mesmo
 problema) são agrupados.
+
+Nas dependências é igual: `vigia test --baseline-ref origin/develop` analisa também a referência (extraída com
+`git archive`, sem mexer no repositório) e só conta o que não existia lá; o resto aparece como pré-existente.
+A mesma falha no mesmo pacote e arquivo continua sendo a mesma se a versão mudar sem sair da faixa vulnerável.
 
 Em PR, para olhar só o que mudou (como a checagem de PR do Snyk), use `--baseline-ref`: só aparecem os
 problemas **introduzidos** desde o ponto em que a branch saiu dessa referência (exige git sem mudanças pendentes):
@@ -184,6 +194,7 @@ O que aparece no GitHub:
 | `report-name` | `vigia-report` | nome do artefato (mude se usar a Action 2× no mesmo workflow) |
 | `code` | `true` | roda também a análise de código (Semgrep; não roda em runners Windows) |
 | `code-config` | `p/default` | regras do Semgrep, separadas por espaço |
+| `deps-baseline` | `auto` | igual ao `code-baseline`, para as dependências: em `pull_request`, só reprova pelo que **o PR introduziu**; as que já estavam na branch aparecem como pré-existentes. Sem isso, um CVE novo contra algo que já está na branch deixa todo PR vermelho |
 | `code-baseline` | `auto` | `auto`: em `pull_request`, o código só reprova pelo que **o PR introduziu** (compara com a branch de destino); fora de PR analisa tudo. `none`: sempre tudo. Ou uma referência git. Use checkout com `fetch-depth: 0` |
 | `semgrep-version` | mais recente | fixa a versão do Semgrep |
 | `upload-sarif` | `false` | envia para Security › Code scanning* |

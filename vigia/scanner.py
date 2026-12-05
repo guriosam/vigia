@@ -51,6 +51,8 @@ class ScanResult:
     errors: list[str]
     parent_fixes: dict = field(default_factory=dict)
     environments: list[str] = field(default_factory=list)  # ambientes Python lidos com --python-env
+    baseline: str | None = None                             # commit comparado (--baseline-ref)
+    preexisting: list[Finding] = field(default_factory=list)  # já estavam no baseline: não contam
 
     @property
     def remediations(self) -> list[Remediation]:
@@ -208,7 +210,7 @@ def _resolve_python(jobs: list[tuple[Path, str]], resolver: str | None, use_cach
         if global_error:
             raise pyresolve.ResolveError(global_error)
         if path.name == "pyproject.toml":
-            return pyresolve.resolve_pyproject(path, rel, python, use_cache), []
+            return pyresolve.resolve_pyproject(path, rel, python, use_cache), [], []
         return pyresolve.resolve_requirements(path, rel, python, use_cache)
 
     def safe(job):
@@ -222,15 +224,26 @@ def _resolve_python(jobs: list[tuple[Path, str]], resolver: str | None, use_cach
     if global_error:
         hints.append(f"⚠ Não foi possível usar o pip para resolver as dependências Python ({global_error}). "
                      f"{len(jobs)} arquivo(s) analisados só com as versões fixadas com ==, sem as transitivas.")
+    with_constraints = []
     for (path, rel), got, err in results:
         is_req = path.name != "pyproject.toml"
+        used: list[str] = []
         if got is not None:
-            got, dropped = got
+            got, dropped, used = got
+            avail = pyresolve.sibling_constraints(path) if is_req else []
+            if avail and not used:
+                hints.append(f"⚠ {rel}: conflita com {', '.join(c.name for c in avail)}; resolvido sem ele. "
+                             "Se o build instala com -c, as versões da imagem podem ser outras.")
             if dropped:
                 hints.append(f"⚠ {rel}: o pip não encontrou {', '.join(dropped)} (índice privado ou nome errado?); "
                              "esses pacotes e as dependências deles ficaram fora da análise.")
         loose = pyresolve.unpinned(path) if is_req else pyresolve.unpinned_specs(
             pyresolve.pep621_dependencies(path) or [])
+        if got is not None and used:
+            # o que o constraints fixa não depende do dia em que o pip roda
+            with_constraints.append(f"{rel} (-c {', '.join(used)})")
+            fixed = pyresolve.constrained_names([path.parent / c for c in used])
+            loose = [n for n in loose if n not in fixed]
         if got is not None:
             deps += got
             if loose:
@@ -251,6 +264,9 @@ def _resolve_python(jobs: list[tuple[Path, str]], resolver: str | None, use_cach
         if loose and is_req:
             msg += f"; sem versão fixa: {', '.join(loose[:8])}{'…' if len(loose) > 8 else ''}"
         hints.append(msg + ".")
+    if with_constraints:
+        hints.append("Resolvidos com o constraints da mesma pasta, como no `pip install -r ... -c ...`: "
+                     + ", ".join(with_constraints) + ".")
     if resolved_open:
         total = sum(len(v) for v in resolved_open.values())
         hints.append(f"{len(resolved_open)} arquivo(s) Python têm {total} pacote(s) sem versão fixa: analisadas as "
@@ -440,3 +456,51 @@ def upgrade_plan(result: ScanResult) -> tuple[list[PlanItem], list[Remediation]]
     plan = sorted(items.values(), key=lambda i: (-max(RANK[f.severity] for f in i.findings),
                                                   -len(i.findings), i.package))
     return plan, leftovers
+
+
+def apply_baseline(result: ScanResult, target: Path, ref: str, progress=lambda m: None, **scan_kwargs) -> None:
+    """Deixa em `result.findings` só o que não existia em `ref` (merge-base com HEAD), como o PR check do Snyk.
+
+    O baseline é extraído com `git archive` numa pasta temporária (não mexe no repositório nem cria
+    worktree) e analisado com as mesmas opções. A mesma falha (id) no mesmo pacote e no mesmo arquivo de
+    dependências é a mesma, ainda que a versão tenha mudado: subir de versão sem sair da faixa vulnerável
+    não corrige nada. Erro de git vira ResolveError; quem chama decide se segue sem baseline.
+    """
+    import subprocess
+    import tarfile
+    import tempfile
+    from collections import Counter
+
+    from .code import SemgrepError, resolve_baseline
+
+    target = target.resolve()
+    repo = target if target.is_dir() else target.parent
+    try:
+        commit, root = resolve_baseline(repo, ref)
+    except SemgrepError as e:
+        raise pyresolve.ResolveError(str(e)) from None
+    rel = target.relative_to(root.resolve())
+    progress(f"Comparando com {commit[:10]} ({ref}): só contam as vulnerabilidades que não existiam lá.")
+    with tempfile.TemporaryDirectory(prefix="vigia-base-") as tmp:
+        proc = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit, "--", str(rel)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+                tar.extractall(tmp, filter="data")
+        except tarfile.TarError:
+            pass  # caminho que não existe no baseline: tudo é novo
+        err = proc.stderr.read().decode(errors="replace").strip() if proc.stderr else ""
+        if proc.wait() != 0 and "did not match any files" not in err and "pathspec" not in err:
+            raise pyresolve.ResolveError(f"git archive {commit[:10]} falhou: {err[:300]}")
+        base_target = Path(tmp) / rel
+        base_findings = scan(base_target, **scan_kwargs).findings if base_target.exists() else []
+    left = Counter((f.id, f.dep.name.lower(), f.dep.source) for f in base_findings)
+    new, old = [], []
+    for f in result.findings:
+        k = (f.id, f.dep.name.lower(), f.dep.source)
+        if left[k] > 0:
+            left[k] -= 1
+            old.append(f)
+        else:
+            new.append(f)
+    result.findings, result.preexisting, result.baseline = new, old, commit

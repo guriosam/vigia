@@ -34,6 +34,8 @@ jobs:
         id: report
         uses: ./
         with:
+          deps-baseline: "none"
+          code-baseline: "none"
           path: examples
           fail-on: none
           report-name: vigia-report-${{ matrix.os }}
@@ -55,6 +57,19 @@ jobs:
           else
             test "$CODE_EXIT" = "0" && test "$CODE_ISSUES" -gt 0
           fi
+
+      - name: Regras do vigia acusam segredo no código (fora do Windows)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          py=python3; python3 -c 1 2>/dev/null || py=python
+          "$py" - "$RUNNER_TEMP/vigia/vigia-code.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1], encoding="utf-8"))
+          hits = [i for i in d["issues"] if i["rule"] == "vigia-hardcoded-secret"]
+          print(len(hits), "segredo(s) no código:", [f"{i['file']}:{i['line']}" for i in hits])
+          sys.exit(0 if hits else 1)
+          EOF
 
       - name: requirements.txt resolvido pelo pip traz as transitivas (urllib3 via requests)
         shell: bash
@@ -81,6 +96,8 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
+          deps-baseline: "none"
+          code-baseline: "none"
           path: examples/demo-code
           code: "false"
           python-env: ${{ runner.temp }}/envtest
@@ -101,6 +118,8 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
+          deps-baseline: "none"
+          code-baseline: "none"
           path: examples/demo
           code: "false"
           severity-threshold: critical
@@ -112,12 +131,32 @@ jobs:
         shell: bash
         run: test "${{ steps.gate.outcome }}" = "failure"
 
+      - name: "Baseline de dependências: comparado com o próprio HEAD, nenhuma vulnerabilidade é nova"
+        id: depsbase
+        uses: ./
+        with:
+          path: examples/demo
+          code: "false"
+          severity-threshold: critical
+          deps-baseline: HEAD
+          annotations: "false"
+          job-summary: "false"
+          upload-report: "false"
+
+      - name: Confere o baseline de dependências
+        shell: bash
+        run: |
+          test "${{ steps.depsbase.outputs.exit-code }}" = "0"
+          test "${{ steps.depsbase.outputs.vulnerabilities }}" = "0"
+
       - name: Código vulnerável deve falhar o job
         id: codegate
         if: runner.os != 'Windows'
         continue-on-error: true
         uses: ./
         with:
+          deps-baseline: "none"
+          code-baseline: "none"
           path: examples/demo-code
           severity-threshold: high
           annotations: "false"
@@ -137,6 +176,7 @@ jobs:
         if: runner.os != 'Windows'
         uses: ./
         with:
+          deps-baseline: "none"
           path: examples/demo-code
           severity-threshold: high
           code-baseline: HEAD

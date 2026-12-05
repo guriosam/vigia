@@ -39,6 +39,9 @@ def text(result: ScanResult, color: bool = True, threshold: str = "low") -> str:
     if result.environments:
         lines.append("Ambientes Python analisados: " + ", ".join(result.environments))
     lines.append(f"Dependências testadas: {len(result.dependencies)}")
+    if result.baseline:
+        lines.append(f"Só vulnerabilidades introduzidas desde {result.baseline[:10]}: "
+                     f"{len(result.preexisting)} já existiam lá e não contam.")
     lines.append("")
 
     shown = [f for f in result.findings if passes(f.severity, threshold)]
@@ -93,7 +96,8 @@ def text(result: ScanResult, color: bool = True, threshold: str = "low") -> str:
         fixable = sum(1 for f in shown if f.recommended_fix)
         lines.append(f"{fixable} de {len(shown)} têm correção disponível por atualização.")
     elif result.dependencies:
-        lines.append(c(GREEN, "✓ Nenhuma vulnerabilidade conhecida encontrada."))
+        lines.append(c(GREEN, "✓ Nenhuma vulnerabilidade nova." if result.baseline and result.preexisting
+                       else "✓ Nenhuma vulnerabilidade conhecida encontrada."))
     if result.ignored:
         lines.append(c(DIM, f"{len(result.ignored)} vulnerabilidade(s) ignorada(s) via .vigiaignore."))
     for h in result.hints:
@@ -158,6 +162,8 @@ def to_json(result: ScanResult) -> str:
         "dependencyCount": len(result.dependencies),
         "manifests": [str(m) for m in result.manifests],
         "environments": result.environments,
+        "baseline": result.baseline,
+        "preexisting": [_finding_dict(f) for f in result.preexisting],
         "summary": {l: counts[l] for l in reversed(LEVELS)},
         "vulnerabilities": [_finding_dict(f) for f in result.findings],
         "remediation": [{"package": r.dep.name, "from": r.dep.version, "upgradeTo": r.upgrade_to,
@@ -275,9 +281,16 @@ def to_markdown(result: ScanResult, threshold: str = "low") -> str:
                f"{len(result.manifests)} arquivo(s)"
                + (f" e {len(result.environments)} ambiente(s) Python ({', '.join(f'`{e}`' for e in result.environments)})"
                   if result.environments else "") + ".")
+    if result.baseline:
+        pre = _counts(result.preexisting)
+        out += ["", f"Só vulnerabilidades introduzidas desde `{result.baseline[:10]}`. "
+                    f"**{len(result.preexisting)}** já existiam lá e não contam"
+                    + (f" ({', '.join(f'{pre[l]} {_LABEL[l]}' for l in reversed(LEVELS) if pre[l])})" if pre else "")
+                    + "."]
     out.append("")
     if not shown:
-        out.append("✅ **Nenhuma vulnerabilidade conhecida encontrada.**")
+        out.append("✅ **Nenhuma vulnerabilidade nova.**" if result.baseline and result.preexisting
+                   else "✅ **Nenhuma vulnerabilidade conhecida encontrada.**")
     else:
         out.append("| " + " | ".join(f"{icon[l]} {_LABEL[l].title()}" for l in reversed(LEVELS)) + " |")
         out.append("|" + "---|" * len(LEVELS))
