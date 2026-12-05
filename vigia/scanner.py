@@ -494,13 +494,29 @@ def apply_baseline(result: ScanResult, target: Path, ref: str, progress=lambda m
             raise pyresolve.ResolveError(f"git archive {commit[:10]} falhou: {err[:300]}")
         base_target = Path(tmp) / rel
         base_findings = scan(base_target, **scan_kwargs).findings if base_target.exists() else []
-    left = Counter((f.id, f.dep.name.lower(), f.dep.source) for f in base_findings)
+        # O arquivo de origem sai relativo ao diretório atual quando dá (raiz do repo no CI) e, se não, ao
+        # alvo; o baseline fica numa pasta temporária. Compara pelo caminho relativo ao alvo dos dois lados.
+        bdir = base_target if base_target.is_dir() else base_target.parent
+        left = Counter((f.id, f.dep.name.lower(), _key_source(f.dep.source, bdir)) for f in base_findings)
+    tdir = target if target.is_dir() else target.parent
     new, old = [], []
     for f in result.findings:
-        k = (f.id, f.dep.name.lower(), f.dep.source)
+        k = (f.id, f.dep.name.lower(), _key_source(f.dep.source, tdir))
         if left[k] > 0:
             left[k] -= 1
             old.append(f)
         else:
             new.append(f)
     result.findings, result.preexisting, result.baseline = new, old, commit
+
+
+def _key_source(source: str, root: Path) -> str:
+    """`source` relativo a `root` (para casar PR e baseline); o original se não for um arquivo dali."""
+    p = Path(source)
+    for cand in ([p] if p.is_absolute() else [Path.cwd() / p, root / p]):
+        try:
+            if cand.exists():
+                return str(cand.resolve().relative_to(root.resolve()))
+        except (ValueError, OSError):
+            pass
+    return source

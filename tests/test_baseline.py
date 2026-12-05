@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import unittest
@@ -48,6 +49,19 @@ class DepsBaselineTests(unittest.TestCase):
         self.assertEqual([x.id for x in result.findings], ["GHSA-u1", "GHSA-u2"])
         self.assertEqual([x.id for x in result.preexisting], ["GHSA-req"])
         self.assertEqual(len(result.baseline), 40)
+
+    def test_sources_relative_to_cwd_match_the_base(self):
+        # na Action o alvo é relativo (examples/demo) e a origem sai relativa à raiz do repo
+        result = NS(findings=[f("GHSA-req", "requests", "svc/requirements.txt")], preexisting=[], baseline=None)
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.repo)
+            with mock.patch.object(scanner, "scan", return_value=NS(findings=[f("GHSA-req", "requests")])):
+                scanner.apply_baseline(result, Path("svc"), "develop")
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(result.findings, [])
+        self.assertEqual(len(result.preexisting), 1)
 
     def test_path_missing_in_base_means_everything_is_new(self):
         (self.repo / "novo").mkdir()
